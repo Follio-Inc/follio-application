@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { parsePdfLayoutQueryParam } from '@/lib/document-design';
 import { toPdfRenderAppError } from '@/lib/document-pdf/render-errors';
 import { handleApiError } from '@/lib/errors';
+import { verifyResumeDownloadToken } from '@/lib/resume-download-link';
 import { generateResumePDF } from '@/services/export.service';
 import { getProfileByHandle } from '@/services/profile.service';
 
@@ -46,9 +47,17 @@ export async function GET(
       return NextResponse.json({ error: 'Profile not found' }, { status: 404 });
     }
 
-    const access = await assertResumeExportAccess(request, handle, profile);
-    if (!access.allowed) {
-      return access.response;
+    // A signed link from the MCP download_resume tool (lib/resume-download-link.ts) opens this
+    // one resume's PDF for a few minutes, without signing in. Otherwise, the usual checks.
+    const viaDownloadLink = verifyResumeDownloadToken(
+      request.nextUrl.searchParams.get('dl'),
+      profile.id
+    );
+    if (!viaDownloadLink) {
+      const access = await assertResumeExportAccess(request, handle, profile);
+      if (!access.allowed) {
+        return access.response;
+      }
     }
 
     const pdfBuffer = await generateResumePDF(profile, { layout });

@@ -23,6 +23,7 @@ const handlers: McpToolHandlers = {
   getResume: async () => ({ handle: 'alex' }),
   createResume: async () => ({ resumeId: 'p2' }),
   cloneResume: async () => ({ resumeId: 'p3' }),
+  downloadResume: async () => ({ downloadUrl: 'https://follio.app/api/export/alex/pdf' }),
   openInBuilder: async () => ({ builderUrl: 'https://follio.app/builder' }),
   renameResume: async () => ({ title: 'New' }),
   deleteResumes: async () => ({ deleted: [] }),

@@ -106,10 +106,11 @@ const STYLES = `
   .detail-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
                 margin-bottom: 12px; }
   .detail-top .link { margin-bottom: 0; }
-  .open { display: flex; flex-direction: column; align-items: flex-end; gap: 4px;
-          text-align: right; max-width: 60%; }
-  .open p { margin: 0; }
-  .open p:empty { display: none; }
+  .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; max-width: 70%; }
+  .action { display: flex; flex-direction: column; align-items: flex-end; gap: 4px;
+            text-align: right; }
+  .action p { margin: 0; max-width: 240px; }
+  .action p:empty { display: none; }
 `;
 
 /**
@@ -139,7 +140,7 @@ export function registerFollioAppPages(server: McpServer) {
     {
       title: 'Follio resumes',
       description:
-        'Interactive list of the Follio resumes. Click one to view it, open it in Follio, or delete it.',
+        'Interactive list of the Follio resumes. Click one to view it, download it, open it in Follio, or delete it.',
       mimeType: MCP_APP_MIME_TYPE,
     },
     async () => ({

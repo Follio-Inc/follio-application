@@ -24,6 +24,12 @@ export const CloneResumeSchema = ResumeRefSchema.extend({
   title: z.string().trim().min(1).max(120).optional(),
 });
 
+export const RESUME_DOWNLOAD_LAYOUTS = ['letter', 'a4', 'continuous'] as const;
+
+export const DownloadResumeSchema = ResumeRefSchema.extend({
+  layout: z.enum(RESUME_DOWNLOAD_LAYOUTS).optional(),
+});
+
 export const RenameResumeSchema = ResumeRefSchema.extend({
   title: z
     .string({ required_error: 'Pass the new title as title.' })
@@ -50,6 +56,7 @@ export const DeleteResumesSchema = z.object({
 });
 
 export type ResumeRef = z.infer<typeof ResumeRefSchema>;
+export type DownloadResumeInput = z.infer<typeof DownloadResumeSchema>;
 export type RenameResumeInput = z.infer<typeof RenameResumeSchema>;
 export type DeleteResumesInput = z.infer<typeof DeleteResumesSchema>;
 
