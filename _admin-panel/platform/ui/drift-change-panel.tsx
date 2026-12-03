@@ -91,24 +91,57 @@ function FeatureBlock({ feature }: { feature: AffectedFeature }) {
         <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
           {feature.featureStatus}
         </span>
+        <span
+          data-testid={`impact-${feature.impact}`}
+          className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground"
+        >
+          {feature.impact === 'direct' ? 'Direct' : 'Indirect'}
+        </span>
       </div>
 
-      <p className="mt-2 text-xs text-muted-foreground">
-        Matched {feature.matchedPaths.length === 1 ? 'file' : 'files'} via{' '}
-        {feature.matchedLocations.map((location, index) => (
-          <span key={location}>
-            {index > 0 && ', '}
-            <code className="font-mono">{location}</code>
-          </span>
-        ))}
-      </p>
-      <ul className="mt-1 space-y-0.5">
-        {feature.matchedPaths.map((path) => (
-          <li key={path} className="break-all font-mono text-xs">
-            {path}
-          </li>
-        ))}
-      </ul>
+      {feature.impact === 'direct' ? (
+        <>
+          <p className="mt-2 text-xs text-muted-foreground">
+            Matched {feature.matchedPaths.length === 1 ? 'file' : 'files'} via{' '}
+            {feature.matchedLocations.map((location, index) => (
+              <span key={location}>
+                {index > 0 && ', '}
+                <code className="font-mono">{location}</code>
+              </span>
+            ))}
+          </p>
+          <ul className="mt-1 space-y-0.5">
+            {feature.matchedPaths.map((path) => (
+              <li key={path} className="break-all font-mono text-xs">
+                {path}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <>
+          <p className="mt-2 text-xs text-muted-foreground">
+            No changed file belongs to this feature. It is here because the module graph reaches
+            code it owns by following imports back from a changed file. Each chain below reads
+            &ldquo;is imported by&rdquo;.
+          </p>
+          <ul data-testid="impact-chains" className="mt-2 space-y-1.5">
+            {feature.chains.map((chain, index) => (
+              <li key={`${feature.impactedModules[index]}:${chain.from}`} className="text-xs">
+                <span className="text-muted-foreground">
+                  {chain.hops} {chain.hops === 1 ? 'hop' : 'hops'}:{' '}
+                </span>
+                {chain.modules.map((module, position) => (
+                  <span key={`${module}:${position}`} className="break-all">
+                    {position > 0 && <span className="text-muted-foreground"> → </span>}
+                    <code className="font-mono">{module}</code>
+                  </span>
+                ))}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
 
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <div>
@@ -267,6 +300,7 @@ export function DriftChangePanel() {
                 </div>
                 <Count label="Changed files" value={analysis.summary.changedFiles} />
                 <Count label="Affected features" value={analysis.summary.affectedFeatures} />
+                <Count label="Indirectly affected" value={analysis.summary.transitiveFeatures} />
                 <Count label="Unmapped files" value={analysis.summary.unmappedFiles} />
               </div>
 
@@ -317,6 +351,54 @@ export function DriftChangePanel() {
                   </ul>
                 )}
               </div>
+
+              <div>
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Affected through imports ({analysis.transitiveFeatures.length})
+                </h4>
+                {analysis.transitiveFeatures.length === 0 ? (
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    No other mapped feature imports the changed code, directly or at any depth.
+                  </p>
+                ) : (
+                  <>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      These features own no changed file, but depend on one through imports. The
+                      evidence is module-level: an import edge means the importing module uses the
+                      file, not that it uses the part of it that changed. Treat this as a reason to
+                      look, not as proof of breakage.
+                    </p>
+                    <ul className="mt-2 space-y-3">
+                      {analysis.transitiveFeatures.map((feature) => (
+                        <FeatureBlock key={feature.id} feature={feature} />
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </div>
+
+              {analysis.unresolved.length > 0 && (
+                <div>
+                  <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    Not analysed for dependants ({analysis.unresolved.length})
+                  </h4>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    The import walk could not account for these changed files, so the list above is
+                    known to be incomplete for them.
+                  </p>
+                  <ul data-testid="unresolved-changes" className="mt-2 space-y-1.5">
+                    {analysis.unresolved.map((entry) => (
+                      <li key={entry.path} className="text-xs">
+                        <code className="break-all font-mono">{entry.path}</code>
+                        <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                          {entry.reason}
+                        </span>
+                        <p className="mt-0.5 text-muted-foreground">{entry.detail}</p>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               <div>
                 <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">

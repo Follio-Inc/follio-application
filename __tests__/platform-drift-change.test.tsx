@@ -223,9 +223,14 @@ describe('mapping changed files to coverage-map features', () => {
     }),
   ];
 
+  // `graph: null` keeps this block about path-based attribution, which is what
+  // every case in it was written to pin. The transitive pass has its own
+  // suite, driven by synthetic graphs; running the real repository's graph
+  // against these synthetic features would prove nothing and cost a scan.
   function analyze(nameStatus: string, options: { subject?: string } = {}) {
     return analyzeLatestChange({
       features,
+      graph: null,
       git: fakeGit({
         'rev-parse --is-inside-work-tree': INSIDE,
         [LOG_KEY]: logLine(SHA, 'aaaaaaa', options.subject ?? 'feat: x'),
@@ -352,6 +357,11 @@ describe('mapping changed files to coverage-map features', () => {
       // `shared-import` declares neither; `builder` declares both.
       featuresWithoutTests: 1,
       featuresWithoutPathways: 1,
+      // The transitive pass is switched off for this block, so its three
+      // counts are zero rather than absent — every count is still derived.
+      transitiveFeatures: 0,
+      transitiveModules: 0,
+      unresolvedFiles: 0,
     });
   });
 });

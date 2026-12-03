@@ -32,6 +32,10 @@ export type {
   ChangeAnalysisSummary,
   ChangedFile,
   ChangeStatus,
+  ImpactChain,
+  ImpactKind,
+  UnresolvedChange,
+  UnresolvedReason,
 } from './change-types';
 export {
   buildDriftView,

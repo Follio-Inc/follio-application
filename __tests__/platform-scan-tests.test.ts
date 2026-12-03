@@ -218,6 +218,12 @@ describe('scanTestAttribution on the real tree', () => {
       // reads the engine's own source to prove it cannot shell out. Left
       // labelled rather than routed through a variable to hide it.
       '__tests__/platform-drift-quarantine.test.tsx',
+      // Drift intelligence step 2's. The change panel keeps its analysis in
+      // client state, so a server render only ever shows the pre-analysis
+      // view; whether the panel renders the transitive list, the chains and
+      // the unresolved reasons is a fact about its source text. Sorts after
+      // the item-19 file above ('q' before 't').
+      '__tests__/platform-drift-transitive-impact.test.tsx',
       // Item 20's, for the same reason: it reads the labs modules' own source
       // to prove they touch no filesystem and build no second catalogue.
       '__tests__/platform-labs-home.test.tsx',
@@ -248,7 +254,7 @@ describe('scanTestAttribution on the real tree', () => {
       // source can check.
       '__tests__/resume-proposals-security.test.ts',
     ]);
-    expect(report.summary.sourceText).toBe(18);
+    expect(report.summary.sourceText).toBe(19);
   });
 
   it('classifies every test exactly once', () => {

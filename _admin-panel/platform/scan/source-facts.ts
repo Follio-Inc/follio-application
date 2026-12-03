@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import ts from 'typescript';
@@ -136,16 +137,51 @@ function scriptKindFor(fileName: string): ts.ScriptKind {
   return fileName.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
 }
 
-/** Every `.ts`/`.tsx` file under `SOURCE_ROOTS`, sorted. */
-export function discoverSourceFiles(repoRoot: string = process.cwd()): string[] {
+/**
+ * The source tree as one walk saw it: the files, and a fingerprint of them.
+ *
+ * The fingerprint is what lets a memoised scan decide whether it may be
+ * reused. It covers every way the tree can differ between two scans in one
+ * process: a **created** file adds a path, a **deleted** one removes it, a
+ * **renamed** one does both, and a **modified** one moves its `mtimeMs` or
+ * `size`. Comparing it is a tree walk rather than a reparse, which is the
+ * whole point — the expensive part of a scan is the TypeScript parse, not the
+ * `stat`.
+ *
+ * `mtimeMs` and `size` come from the `statSync` this walk already performed to
+ * tell a file from a directory, so carrying them costs no extra syscall.
+ */
+export type SourceTreeSnapshot = {
+  /** Every `.ts`/`.tsx` file under `SOURCE_ROOTS`, sorted. */
+  files: string[];
+  /** Changes when any file is created, modified, deleted or renamed. */
+  fingerprint: string;
+};
+
+/** Walks `SOURCE_ROOTS` once, returning both the file list and its fingerprint. */
+export function readSourceTree(repoRoot: string = process.cwd()): SourceTreeSnapshot {
   const found: string[] = [];
+  const identities: string[] = [];
 
   const walk = (relativePath: string): void => {
     const absolute = path.join(repoRoot, relativePath);
-    if (!existsSync(absolute)) return;
 
-    if (statSync(absolute).isFile()) {
-      if (/\.tsx?$/.test(relativePath)) found.push(relativePath);
+    let stats;
+    try {
+      stats = statSync(absolute);
+    } catch {
+      // Either a `SOURCE_ROOTS` entry this repository does not have, or a path
+      // that vanished between its parent's listing and this call. Neither is a
+      // failure: an absent file contributes nothing, and the next walk sees
+      // whatever replaced it.
+      return;
+    }
+
+    if (stats.isFile()) {
+      if (/\.tsx?$/.test(relativePath)) {
+        found.push(relativePath);
+        identities.push(`${relativePath}:${stats.mtimeMs}:${stats.size}`);
+      }
       return;
     }
 
@@ -156,7 +192,26 @@ export function discoverSourceFiles(repoRoot: string = process.cwd()): string[] 
   };
 
   for (const root of SOURCE_ROOTS) walk(root);
-  return found.sort();
+
+  found.sort();
+  // Sorted before hashing so the fingerprint describes the tree rather than
+  // the order `readdirSync` happened to return it in.
+  identities.sort();
+
+  return {
+    files: found,
+    fingerprint: createHash('sha1').update(identities.join('\n')).digest('hex'),
+  };
+}
+
+/** Every `.ts`/`.tsx` file under `SOURCE_ROOTS`, sorted. */
+export function discoverSourceFiles(repoRoot: string = process.cwd()): string[] {
+  return readSourceTree(repoRoot).files;
+}
+
+/** The fingerprint alone, for a caller that already holds the file list. */
+export function sourceTreeFingerprint(repoRoot: string = process.cwd()): string {
+  return readSourceTree(repoRoot).fingerprint;
 }
 
 function record(index: Map<string, string[]>, key: string, file: string): void {
@@ -402,10 +457,18 @@ export type SourceFactsOptions = {
  * own `files` or `watchedModules` always reads fresh, which is what the
  * synthetic-tree tests rely on.
  *
- * The cache holds facts derived from disk, so a process that edits source
- * between scans must call `clearSourceFactsCache()`. Nothing in the scan does.
+ * The cache holds facts derived from disk, so an entry is only reused while
+ * the tree it was parsed from is unchanged. Each entry carries the
+ * `SourceTreeSnapshot` fingerprint of that tree, and a lookup recomputes the
+ * fingerprint and compares; a creation, edit, deletion or rename produces a
+ * different one and the facts are parsed again. Editing source between two
+ * scans in one process therefore needs no explicit invalidation —
+ * `clearSourceFactsCache()` remains for callers that change the tree and want
+ * the next scan to rebuild without re-walking, such as quarantine.
  */
-const factsCache = new Map<string, SourceFacts>();
+type FactsCacheEntry = { fingerprint: string; facts: SourceFacts };
+
+const factsCache = new Map<string, FactsCacheEntry>();
 
 /** Drops the memoised full-tree facts. */
 export function clearSourceFactsCache(): void {
@@ -419,13 +482,19 @@ export function clearSourceFactsCache(): void {
  * graph; priming the cache means a later `collectSourceFacts()` in the same
  * process answers from that single pass instead of parsing again.
  */
-export function cacheSourceFacts(repoRoot: string, facts: SourceFacts): void {
-  factsCache.set(repoRoot, facts);
+export function cacheSourceFacts(repoRoot: string, facts: SourceFacts, fingerprint: string): void {
+  factsCache.set(repoRoot, { fingerprint, facts });
 }
 
-/** Reads the memoised facts without building them. */
+/**
+ * Reads the memoised facts without building them.
+ *
+ * Deliberately does **not** revalidate: it reports what is held, which is what
+ * a caller inspecting the cache wants. Freshness is `collectSourceFacts`'s
+ * job, and it checks the fingerprint on every call.
+ */
 export function peekSourceFacts(repoRoot: string): SourceFacts | undefined {
-  return factsCache.get(repoRoot);
+  return factsCache.get(repoRoot)?.facts;
 }
 
 function emptyFacts(files: string[]): SourceFacts {
@@ -509,14 +578,21 @@ export function createSourceFactsSink(options: SourceFactsOptions = {}): SourceF
 export function collectSourceFacts(options: SourceFactsOptions = {}): SourceFacts {
   const repoRoot = options.repoRoot ?? process.cwd();
   const cacheable = options.files === undefined && options.watchedModules === undefined;
-  const cached = cacheable ? factsCache.get(repoRoot) : undefined;
-  if (cached) return cached;
+
+  // One walk serves both purposes: it decides whether the cached facts still
+  // describe the tree, and — on a miss — it is the file list they are parsed
+  // from. Reusing it is what keeps revalidation from costing a second walk.
+  const snapshot = cacheable ? readSourceTree(repoRoot) : undefined;
+  if (snapshot) {
+    const cached = factsCache.get(repoRoot);
+    if (cached && cached.fingerprint === snapshot.fingerprint) return cached.facts;
+  }
 
   const watched = new Set(
     options.watchedModules ?? [DEFINITION_SITES.aiClient, DEFINITION_SITES.featureFlags]
   );
   const watchedHints = hintsFor(watched);
-  const files = options.files ?? discoverSourceFiles(repoRoot);
+  const files = options.files ?? snapshot?.files ?? discoverSourceFiles(repoRoot);
   const facts = emptyFacts(files);
 
   for (const relativePath of facts.files) {
@@ -540,7 +616,7 @@ export function collectSourceFacts(options: SourceFactsOptions = {}): SourceFact
   }
 
   sortFacts(facts);
-  if (cacheable) factsCache.set(repoRoot, facts);
+  if (snapshot) factsCache.set(repoRoot, { fingerprint: snapshot.fingerprint, facts });
   return facts;
 }
 

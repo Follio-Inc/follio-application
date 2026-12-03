@@ -5,7 +5,7 @@ import ts from 'typescript';
 
 import type { ReachabilityClass } from '../coverage-map';
 import { resolveModuleFile, toModuleKey } from './import-graph';
-import { discoverSourceFiles } from './source-facts';
+import { discoverSourceFiles, readSourceTree } from './source-facts';
 
 /**
  * The repository's module graph, and item 3's three reachability classes
@@ -374,19 +374,32 @@ export type ModuleGraphOptions = {
  * keyed by repo root; a call that names its own `files`, `entryPoints` or
  * `sources` always rebuilds, which is what the synthetic-tree tests rely on.
  *
- * The cache holds facts derived from disk, so a process that edits source
- * between scans must call `clearModuleGraphCache()`. Nothing in the scan does.
+ * The cache holds a graph derived from disk, so an entry is only reused while
+ * the tree it was built from is unchanged. Each entry carries the
+ * `SourceTreeSnapshot` fingerprint of that tree, and a lookup recomputes the
+ * fingerprint and compares; a creation, edit, deletion or rename produces a
+ * different one and the graph is rebuilt. Editing source between two scans in
+ * one process therefore needs no explicit invalidation —
+ * `clearModuleGraphCache()` remains for callers that change the tree and want
+ * the next scan to rebuild without re-walking, such as quarantine.
  */
-const graphCache = new Map<string, ModuleGraph>();
+type GraphCacheEntry = { fingerprint: string; graph: ModuleGraph };
+
+const graphCache = new Map<string, GraphCacheEntry>();
 
 /** Drops the memoised full-tree graph. */
 export function clearModuleGraphCache(): void {
   graphCache.clear();
 }
 
-/** Reads the memoised graph without building it. */
+/**
+ * Reads the memoised graph without building it.
+ *
+ * Deliberately does **not** revalidate: it reports what is held. Freshness is
+ * `buildModuleGraph`'s job, and it checks the fingerprint on every call.
+ */
 export function peekModuleGraph(repoRoot: string): ModuleGraph | undefined {
-  return graphCache.get(repoRoot);
+  return graphCache.get(repoRoot)?.graph;
 }
 
 /** Builds the module graph and classifies every module into item 3's classes. */
@@ -396,10 +409,18 @@ export function buildModuleGraph(options: ModuleGraphOptions = {}): ModuleGraph 
     options.files === undefined &&
     options.entryPoints === undefined &&
     options.sources === undefined;
-  const cached = cacheable ? graphCache.get(repoRoot) : undefined;
-  if (cached) return cached;
 
-  const files = (options.files ?? discoverSourceFiles(repoRoot))
+  // One walk serves both purposes: it decides whether the cached graph still
+  // describes the tree, and — on a miss — it is the file list the graph is
+  // built from. Reusing it is what keeps revalidation from costing a second
+  // walk, and a cache hit returns without parsing anything.
+  const snapshot = cacheable ? readSourceTree(repoRoot) : undefined;
+  if (snapshot) {
+    const cached = graphCache.get(repoRoot);
+    if (cached && cached.fingerprint === snapshot.fingerprint) return cached.graph;
+  }
+
+  const files = (options.files ?? snapshot?.files ?? discoverSourceFiles(repoRoot))
     // Declaration files are type artifacts, never evaluated and never deletable
     // on their own evidence.
     .filter((file) => !file.endsWith('.d.ts'))
@@ -595,7 +616,7 @@ export function buildModuleGraph(options: ModuleGraphOptions = {}): ModuleGraph 
   }
 
   const graph: ModuleGraph = { entryPoints, paths: files, modules };
-  if (cacheable) graphCache.set(repoRoot, graph);
+  if (snapshot) graphCache.set(repoRoot, { fingerprint: snapshot.fingerprint, graph });
   return graph;
 }
 

@@ -48,6 +48,9 @@ import { spawnSync } from 'node:child_process';
 import { LIVE_QA_PATHWAYS } from '../../modules/developer/live-qa/catalog';
 import { COVERAGE_MAP } from '../coverage-map';
 import type { PlatformFeature } from '../coverage-map';
+import { buildModuleGraph } from '../scan/module-graph';
+import type { ModuleGraph } from '../scan/module-graph';
+import { SOURCE_ROOTS } from '../scan/source-facts';
 import { featuresCovering } from '../scan/surface';
 
 import type {
@@ -58,6 +61,8 @@ import type {
   ChangeAnalysisError,
   ChangedFile,
   ChangeStatus,
+  ImpactChain,
+  UnresolvedChange,
 } from './change-types';
 
 /**
@@ -77,6 +82,17 @@ export type ChangeAnalysisOptions = {
   features?: PlatformFeature[];
   /** Seam for tests: runs git and returns its result. Never takes a shell. */
   git?: GitRunner;
+  /**
+   * The module graph the transitive pass walks backwards.
+   *
+   * Defaults to the full-tree graph the scanner memoises, which the Drift
+   * page's own scan has usually already built — so the extra pass is a cache
+   * hit rather than a second parse of the repository. Pass a graph to drive
+   * the walk over a synthetic tree, or `null` to skip the transitive pass
+   * entirely and get exactly the path-based analysis this function produced
+   * before it existed.
+   */
+  graph?: ModuleGraph | null;
 };
 
 export type GitResult = { status: number | null; stdout: string };
@@ -171,18 +187,83 @@ function pathsFor(file: ChangedFile): string[] {
   return file.previousPath === null ? [file.path] : [file.path, file.previousPath];
 }
 
+/**
+ * Whether this path is the *kind* of thing the module graph covers.
+ *
+ * Eligibility by location only. A `.d.ts` passes here and is still absent from
+ * the graph, which drops type-only artifacts — and that distinction is the
+ * point: saying such a file sits "outside the source roots" would be false,
+ * so it is reported as eligible-but-missing instead.
+ */
+function couldBeModule(relativePath: string): boolean {
+  if (!/\.tsx?$/.test(relativePath)) return false;
+  return SOURCE_ROOTS.some((root) => relativePath === root || relativePath.startsWith(`${root}/`));
+}
+
+/**
+ * Every module reachable by following imports **backwards** from the changed
+ * files, with a shortest chain explaining each one.
+ *
+ * Breadth-first, so the first chain found for a module is a shortest one, and
+ * neighbours are taken in sorted order from a sorted seed list — so the chain
+ * reported for a module never depends on traversal order. Two runs over the
+ * same graph and the same commit produce byte-identical output.
+ *
+ * Three things keep the walk finite and honest:
+ *
+ * - A module already reached is skipped, which is what makes a **cycle** safe:
+ *   `a → b → a` stops when `a` is seen the second time.
+ * - A **changed file** is never recorded as transitively impacted, by itself
+ *   or by another changed file. It is already reported as a direct change, and
+ *   listing it again would double-count the thing that started the walk.
+ * - A **shared utility** naturally fans out to every importer, which is the
+ *   point; the breadth-first order means each of them carries the shortest
+ *   chain back to the utility rather than an arbitrary one.
+ */
+function reverseImpact(
+  graph: ModuleGraph,
+  seeds: string[]
+): { modules: string[]; chainFor: Map<string, ImpactChain> } {
+  const chainFor = new Map<string, ImpactChain>();
+  const changed = new Set(seeds);
+  const queue: { module: string; from: string; trail: string[] }[] = [...seeds]
+    .sort()
+    .map((seed) => ({ module: seed, from: seed, trail: [seed] }));
+
+  for (let head = 0; head < queue.length; head += 1) {
+    const { module, from, trail } = queue[head];
+
+    for (const importer of [...(graph.modules.get(module)?.importedBy ?? [])].sort()) {
+      if (changed.has(importer) || chainFor.has(importer)) continue;
+
+      const modules = [...trail, importer];
+      chainFor.set(importer, { from, modules, hops: trail.length });
+      queue.push({ module: importer, from, trail: modules });
+    }
+  }
+
+  return { modules: [...chainFor.keys()].sort(), chainFor };
+}
+
 function failure(error: ChangeAnalysisError, detail: string): ChangeAnalysis {
   return {
     commit: null,
     files: [],
     features: [],
+    transitiveFeatures: [],
     unmapped: [],
+    unresolved: [],
+    unitTests: [],
+    pathways: [],
     summary: {
       changedFiles: 0,
       affectedFeatures: 0,
       unmappedFiles: 0,
       featuresWithoutTests: 0,
       featuresWithoutPathways: 0,
+      transitiveFeatures: 0,
+      transitiveModules: 0,
+      unresolvedFiles: 0,
     },
     error,
     detail,
@@ -308,26 +389,144 @@ export function analyzeLatestChange(options: ChangeAnalysisOptions = {}): Change
         unitTests: [...(feature?.unitTests ?? [])],
         pathways: resolvePathways(feature?.pathways ?? []),
         labId: feature?.lab ?? null,
+        impact: 'direct' as const,
+        impactedModules: [],
+        chains: [],
       };
     })
     .sort((a, b) => a.id.localeCompare(b.id));
 
   const sortedUnmapped = [...new Set(unmapped)].sort();
 
+  // ----------------------------------------------------------------
+  // Transitive pass: who imports what changed?
+  // ----------------------------------------------------------------
+
+  const graph = options.graph === null ? null : (options.graph ?? buildModuleGraph({ repoRoot }));
+
+  const seeds: string[] = [];
+  const unresolved: UnresolvedChange[] = [];
+
+  if (graph) {
+    for (const file of files) {
+      // Deletion is decided before graph membership, not after. A graph built
+      // from HEAD will not hold a file this commit removed — but a caller may
+      // pass an older graph, and treating a deleted file as a live seed would
+      // report dependants of something that is no longer there.
+      if (file.status === 'deleted') {
+        unresolved.push({
+          path: file.path,
+          reason: 'deleted',
+          detail:
+            'Removed by this commit, so the graph built from HEAD holds no importers to walk back from. Anything that still imports it is a broken import, which the build reports rather than this.',
+        });
+        continue;
+      }
+      // A rename is seeded by its new path; the old one is gone by design and
+      // is not a gap in the answer.
+      if (graph.modules.has(file.path)) {
+        seeds.push(file.path);
+        continue;
+      }
+      if (!couldBeModule(file.path)) {
+        unresolved.push({
+          path: file.path,
+          reason: 'outside-source-roots',
+          detail:
+            'Not a `.ts`/`.tsx` file under the scanned source roots, so the module graph never saw it and cannot say what depends on it.',
+        });
+        continue;
+      }
+      unresolved.push({
+        path: file.path,
+        reason: 'not-in-graph',
+        detail:
+          'Eligible for the module graph but absent from it — a declaration file, or one the walk could not parse. No dependants could be derived.',
+      });
+    }
+  }
+
+  const impact = graph
+    ? reverseImpact(graph, seeds)
+    : { modules: [] as string[], chainFor: new Map<string, ImpactChain>() };
+
+  // Modules → features, skipping any feature already reported as direct. That
+  // de-duplication is what keeps the two lists disjoint.
+  const directIds = new Set(affected.map((feature) => feature.id));
+  const byTransitive = new Map<string, { modules: string[]; chains: ImpactChain[] }>();
+
+  for (const module of impact.modules) {
+    const chain = impact.chainFor.get(module);
+    if (!chain) continue;
+
+    for (const id of featuresCovering([module], features)) {
+      if (directIds.has(id)) continue;
+      const entry = byTransitive.get(id) ?? { modules: [], chains: [] };
+      entry.modules.push(module);
+      entry.chains.push(chain);
+      byTransitive.set(id, entry);
+    }
+  }
+
+  const transitiveFeatures: AffectedFeature[] = [...byTransitive.entries()]
+    .map(([id, reached]) => {
+      const feature = features.find((candidate) => candidate.id === id);
+      return {
+        id,
+        name: feature?.name ?? id,
+        category: feature?.category ?? '',
+        featureStatus: feature?.status ?? '',
+        // No changed path matched this feature; that is what makes it
+        // transitive, and leaving these empty keeps the unmapped/mapped
+        // partition over `files` exactly as it was.
+        matchedPaths: [],
+        matchedLocations: [],
+        unitTests: [...(feature?.unitTests ?? [])],
+        pathways: resolvePathways(feature?.pathways ?? []),
+        labId: feature?.lab ?? null,
+        impact: 'transitive' as const,
+        impactedModules: reached.modules,
+        chains: reached.chains,
+      };
+    })
+    .sort((a, b) => a.id.localeCompare(b.id));
+
+  // The union a caller would otherwise rebuild, deduplicated once here.
+  const everyFeature = [...affected, ...transitiveFeatures];
+  const unitTests = [...new Set(everyFeature.flatMap((feature) => feature.unitTests))].sort();
+  const pathways = [
+    ...new Map(
+      everyFeature.flatMap((feature) => feature.pathways).map((pathway) => [pathway.id, pathway])
+    ).values(),
+  ].sort((a, b) => a.id.localeCompare(b.id));
+
   return {
     commit,
     files,
     features: affected,
+    transitiveFeatures,
     unmapped: sortedUnmapped,
+    unresolved,
+    unitTests,
+    pathways,
     summary: {
       changedFiles: files.length,
       affectedFeatures: affected.length,
       unmappedFiles: sortedUnmapped.length,
       featuresWithoutTests: affected.filter((feature) => feature.unitTests.length === 0).length,
       featuresWithoutPathways: affected.filter((feature) => feature.pathways.length === 0).length,
+      transitiveFeatures: transitiveFeatures.length,
+      transitiveModules: impact.modules.length,
+      unresolvedFiles: unresolved.length,
     },
     error: null,
-    detail: describe(files.length, affected.length, sortedUnmapped.length, commit),
+    detail: describe(
+      files.length,
+      affected.length,
+      sortedUnmapped.length,
+      commit,
+      transitiveFeatures.length
+    ),
   };
 }
 
@@ -335,7 +534,8 @@ function describe(
   changed: number,
   affected: number,
   unmapped: number,
-  commit: AnalyzedCommit
+  commit: AnalyzedCommit,
+  transitive: number
 ): string {
   if (changed === 0) {
     return `${commit.shortSha} changed no files that git reports.`;
@@ -348,6 +548,12 @@ function describe(
     unmapped === 0
       ? 'Every changed file is claimed by the coverage map.'
       : `${unmapped} changed ${unmapped === 1 ? 'file is' : 'files are'} not claimed by any feature.`;
+  // Appended rather than folded into the sentence above, so the wording a
+  // reader already knows is unchanged when nothing is indirectly affected.
+  const indirect =
+    transitive === 0
+      ? ''
+      : ` ${transitive} further ${transitive === 1 ? 'feature depends' : 'features depend'} on the changed code through imports.`;
 
-  return `${commit.shortSha} changed ${files}, touching ${owned}. ${tail}${root}`;
+  return `${commit.shortSha} changed ${files}, touching ${owned}. ${tail}${indirect}${root}`;
 }

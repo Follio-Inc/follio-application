@@ -10,7 +10,7 @@ import {
   cacheSourceFacts,
   collectSourceFacts,
   createSourceFactsSink,
-  discoverSourceFiles,
+  readSourceTree,
   type SourceFactsOptions,
 } from './source-facts';
 import { scanProductSurface, type SurfaceScanOptions } from './surface';
@@ -131,11 +131,23 @@ export function runDriftScan(options: DriftScanOptions = {}): DriftReport {
   let sourceFacts = options.sourceFacts;
   if (!sourceFacts) {
     if (sink.used && options.files === undefined && options.sources === undefined) {
-      sourceFacts = sink.finish(discoverSourceFiles(repoRoot));
+      // The sink only ran because the graph parsed, which means the graph was
+      // a cache miss and these facts come from that same single pass.
+      const snapshot = readSourceTree(repoRoot);
+      sourceFacts = sink.finish(snapshot.files);
       // Both passes are memoised per repo root, so priming this one keeps a
       // later standalone `collectSourceFacts()` from parsing the tree again.
-      cacheSourceFacts(repoRoot, sourceFacts);
+      // The fingerprint is what makes that entry safe to reuse: if the tree is
+      // edited before the next scan, the entry no longer matches and is
+      // rebuilt. Should a file change between the graph's walk and this one,
+      // the two fingerprints simply differ and the next scan reparses both —
+      // the cache can be redundant, never stale.
+      cacheSourceFacts(repoRoot, sourceFacts, snapshot.fingerprint);
     } else {
+      // Either the graph came from cache (nothing was parsed, so the sink saw
+      // nothing) or the caller named its own files. `collectSourceFacts`
+      // revalidates its own entry against the tree, so a cached graph never
+      // implies cached facts that disagree with it.
       sourceFacts = collectSourceFacts({ repoRoot, files: options.files });
     }
   }

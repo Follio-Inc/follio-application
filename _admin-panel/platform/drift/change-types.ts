@@ -55,6 +55,65 @@ export type AffectedPathway = {
 };
 
 /**
+ * How the analysis arrived at a feature.
+ *
+ * `direct` means a path the commit touched sits inside one of the feature's
+ * declared `codeLocations` — the original, purely path-based attribution.
+ * `transitive` means no changed path did, but the module graph reaches code
+ * the feature owns by following imports backwards from a changed file.
+ */
+export type ImpactKind = 'direct' | 'transitive';
+
+/**
+ * One reverse-dependency chain, as evidence for an indirect impact.
+ *
+ * Read it as "this changed file is imported by the next module, which is
+ * imported by the next" — `modules[0]` is the changed file and the last entry
+ * is the module the feature owns.
+ *
+ * ## Module-level, deliberately
+ *
+ * An edge here means *this module imports that one*, and nothing finer. The
+ * graph knows which exports an importer asks for, but a chain does **not**
+ * claim the changed symbol is the one that flows along it: a module that
+ * changed one of its ten exports still reports every importer. The chain is
+ * therefore an over-approximation — a reason to look, not proof of breakage —
+ * and a re-export barrel widens it further, because everything importing the
+ * barrel is reached whether or not it uses the changed name.
+ */
+export type ImpactChain = {
+  /** The changed file this chain starts from. */
+  from: string;
+  /** Module paths, `from` first and the reached module last. */
+  modules: string[];
+  /** Import edges walked. 1 means a direct importer of the changed file. */
+  hops: number;
+};
+
+/** Why a changed file yielded no reverse-dependency answer. */
+export type UnresolvedReason =
+  /** Gone at HEAD, so the graph holds no importers to walk back from. */
+  | 'deleted'
+  /** Not a `.ts`/`.tsx` file under `SOURCE_ROOTS`, so the graph never saw it. */
+  | 'outside-source-roots'
+  /** Eligible on paper, but absent from the graph — a `.d.ts`, or unparsed. */
+  | 'not-in-graph';
+
+/**
+ * A changed file the transitive pass could not account for.
+ *
+ * Reported rather than dropped: an analysis that silently skipped these would
+ * present partial impact as complete. Each one is a place the answer below is
+ * known to be incomplete.
+ */
+export type UnresolvedChange = {
+  path: string;
+  reason: UnresolvedReason;
+  /** One sentence naming what could not be determined, and why. */
+  detail: string;
+};
+
+/**
  * A coverage-map feature the commit touched, with coverage the Platform
  * already records for it.
  *
@@ -77,6 +136,19 @@ export type AffectedFeature = {
   pathways: AffectedPathway[];
   /** The feature's `lab`, when it declares one. Secondary context only. */
   labId: string | null;
+  /** How this feature was reached. `direct` keeps the original behaviour. */
+  impact: ImpactKind;
+  /**
+   * Modules this feature owns that the graph reached from a changed file,
+   * sorted. Always empty for a `direct` feature: a feature a changed path
+   * matched is reported as direct and never also as transitive.
+   */
+  impactedModules: string[];
+  /**
+   * One shortest chain per entry in `impactedModules`, in the same order.
+   * Empty for a `direct` feature.
+   */
+  chains: ImpactChain[];
 };
 
 /** The commit that was analysed. */
@@ -100,6 +172,12 @@ export type ChangeAnalysisSummary = {
   featuresWithoutTests: number;
   /** Affected features whose `pathways` list is empty. */
   featuresWithoutPathways: number;
+  /** Features reached only through the module graph, never by path prefix. */
+  transitiveFeatures: number;
+  /** Modules reached by reverse dependency, excluding the changed files. */
+  transitiveModules: number;
+  /** Changed files the transitive pass could not account for. */
+  unresolvedFiles: number;
 };
 
 /** Why an analysis could not be produced. */
@@ -113,9 +191,35 @@ export type ChangeAnalysisError =
 export type ChangeAnalysis = {
   commit: AnalyzedCommit | null;
   files: ChangedFile[];
+  /**
+   * Features a changed path matched by `codeLocations`, sorted by id.
+   *
+   * Unchanged from before the transitive pass existed, deliberately: a caller
+   * that only wants path-based attribution keeps reading this and sees exactly
+   * what it saw before. Indirect impact is a separate list.
+   */
   features: AffectedFeature[];
+  /**
+   * Features no changed path matched, reached by walking imports backwards
+   * from the changed files. Disjoint from `features` — a feature that is
+   * directly affected never appears here as well.
+   */
+  transitiveFeatures: AffectedFeature[];
   /** Changed paths no feature claims, sorted. Reported, never guessed at. */
   unmapped: string[];
+  /**
+   * Changed files the transitive pass could not follow, each with a reason.
+   * Present so the analysis states where it is incomplete instead of letting
+   * an empty result read as "nothing else is affected".
+   */
+  unresolved: UnresolvedChange[];
+  /**
+   * Every `unitTests` entry named by a direct or transitive feature,
+   * deduplicated and sorted. The union a caller would otherwise rebuild.
+   */
+  unitTests: string[];
+  /** Every pathway named by a direct or transitive feature, deduplicated by id. */
+  pathways: AffectedPathway[];
   summary: ChangeAnalysisSummary;
   error: ChangeAnalysisError | null;
   /** One sentence an operator can act on. Always present. */

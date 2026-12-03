@@ -42,8 +42,10 @@ export {
   collectSourceFacts,
   discoverSourceFiles,
   readDefinitionSite,
+  readSourceTree,
+  sourceTreeFingerprint,
 } from './source-facts';
-export type { SourceFacts, SourceFactsOptions } from './source-facts';
+export type { SourceFacts, SourceFactsOptions, SourceTreeSnapshot } from './source-facts';
 export {
   barrelTargets,
   createReferenceReader,

@@ -18,8 +18,13 @@ export const metadata = {
  * Thin shim. The scan and its projection live in
  * `_admin-panel/platform/drift`; the view lives in `_admin-panel/platform/ui`.
  *
- * The scan runs here, on the server, once per render — so a reload is a rescan
- * and nothing is cached where it could go stale without saying so.
+ * The scan runs here, on the server, once per render, so a reload is a rescan.
+ * The scanner memoises its module graph and source facts per process, which is
+ * what keeps a reload from reparsing ~670 files for nothing — but each entry is
+ * keyed to a fingerprint of the source tree (`readSourceTree`), recomputed on
+ * every lookup. A file created, edited, deleted or renamed since the last scan
+ * changes that fingerprint and the entry is rebuilt, so a reload reflects the
+ * repository as it is now rather than as it was when this server started.
  *
  * Item 19's panel is a client component, passed in as a slot. Its own requests
  * re-run the scan server-side before they touch anything, so what it acts on is
