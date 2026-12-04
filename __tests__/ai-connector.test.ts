@@ -210,6 +210,10 @@ describe('MCP protocol', () => {
     getResume: async () => ({ handle: 'alex' }),
     createResume: async () => ({ resumeId: 'p2', title: 'New' }),
     cloneResume: async () => ({ resumeId: 'p3', title: 'Stripe PM' }),
+    downloadResume: async (_ctx, input) => ({
+      downloadUrl: 'https://follio.app/api/export/alex/pdf',
+      input,
+    }),
     openInBuilder: async () => ({ builderUrl: 'https://follio.app/builder' }),
     renameResume: async (_ctx, input) => ({ renamed: true, input }),
     deleteResumes: async (_ctx, input) => ({ deleted: [], input }),
@@ -235,6 +239,7 @@ describe('MCP protocol', () => {
       'get_resume',
       'create_resume',
       'clone_resume',
+      'download_resume',
       'open_in_builder',
       'rename_resume',
       'delete_resumes',
@@ -301,6 +306,24 @@ describe('MCP protocol', () => {
     const result = await callTool('clone_resume', { title: 'Copy' });
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('list_resumes');
+  });
+
+  it('returns a download link for a resume', async () => {
+    const result = await callTool('download_resume', { resumeId: 'p1', layout: 'a4' });
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).toContain('/pdf');
+    expect(result.content[0].text).toContain('a4');
+  });
+
+  it('refuses a page layout Follio does not make', async () => {
+    const result = await callTool('download_resume', { resumeId: 'p1', layout: 'tabloid' });
+    expect(result.isError).toBe(true);
+  });
+
+  it('marks download_resume as read-only', () => {
+    const tool = MCP_TOOLS.find((t) => t.name === 'download_resume');
+    expect(tool?.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+    expect(tool?.requiredScope).toBe('follio.read');
   });
 
   it('opens a resume in the builder and returns the link', async () => {

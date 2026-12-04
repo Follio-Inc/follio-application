@@ -32,6 +32,7 @@ import {
   listOwnedResumes,
   requireOwnedResume,
   type DeleteResumesInput,
+  type DownloadResumeInput,
   type RenameResumeInput,
 } from '@/lib/ai-connector/resume-target';
 import { db } from '@/lib/db';
@@ -39,6 +40,11 @@ import { interactiveTransactionOptions } from '@/lib/db-transaction';
 import { Errors } from '@/lib/errors';
 import { logger } from '@/lib/logger';
 import { hasPlaceholder } from '@/lib/resume-edit/types';
+import {
+  createResumeDownloadToken,
+  isResumeDownloadConfigured,
+  RESUME_DOWNLOAD_LINK_MINUTES,
+} from '@/lib/resume-download-link';
 import { absoluteUrl } from '@/lib/utils';
 import { normalizeCurrentDates } from '@/lib/validations';
 import {
@@ -205,6 +211,28 @@ export async function openConnectorResumeInBuilder(userId: string, resumeRef: st
     title: activated.title,
     builderUrl: absoluteUrl('/builder'),
     message: `“${activated.title}” is now the resume open in the Follio builder. Give the user builderUrl to open it.`,
+  };
+}
+
+/**
+ * A short-lived link that downloads one resume's PDF, signed so it works without signing in
+ * (lib/resume-download-link.ts). The PDF export route checks the link.
+ */
+export async function downloadConnectorResume(userId: string, input: DownloadResumeInput) {
+  if (!isResumeDownloadConfigured()) {
+    throw Errors.internal('Resume downloads are not set up on this Follio server yet.');
+  }
+  const resume = await requireOwnedResume(userId, input.resumeId);
+  const layout = input.layout ?? 'letter';
+  const { token, expiresAt } = createResumeDownloadToken(resume.resumeId);
+  const query = new URLSearchParams({ layout, dl: token });
+  return {
+    resumeId: resume.resumeId,
+    title: resume.title,
+    layout,
+    downloadUrl: absoluteUrl(`/api/export/${encodeURIComponent(resume.handle)}/pdf?${query}`),
+    expiresAt: expiresAt.toISOString(),
+    message: `This link downloads “${resume.title}” as a PDF (${layout}) and works for ${RESUME_DOWNLOAD_LINK_MINUTES} minutes. Anyone with the link can download it, so give it only to the user.`,
   };
 }
 
@@ -723,6 +751,8 @@ export const aiConnectorHandlers = {
       (input as ResumeToolInput).resumeId,
       (input as { title?: string }).title
     ),
+  downloadResume: (ctx: { userId: string }, input: unknown) =>
+    downloadConnectorResume(ctx.userId, input as DownloadResumeInput),
   openInBuilder: (ctx: { userId: string }, input: unknown) =>
     openConnectorResumeInBuilder(ctx.userId, (input as ResumeToolInput).resumeId),
   renameResume: (ctx: { userId: string }, input: unknown) =>
