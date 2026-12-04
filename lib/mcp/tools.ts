@@ -14,9 +14,11 @@ import {
   CloneResumeSchema,
   CreateResumeSchema,
   DeleteResumesSchema,
+  DownloadResumeSchema,
   MAX_RESUMES_PER_DELETE,
   RESUME_ID_DESCRIPTION,
   RenameResumeSchema,
+  RESUME_DOWNLOAD_LAYOUTS,
   ResumeRefSchema,
 } from '@/lib/ai-connector/resume-target';
 import { RESUME_EDIT_LIMITS } from '@/lib/resume-edit/types';
@@ -128,6 +130,21 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     }),
     requiredScope: 'follio.draft',
     readOnly: false,
+  }),
+  defineTool({
+    name: 'download_resume',
+    title: 'Download a resume as PDF',
+    description:
+      'Get a link that downloads one resume as a PDF, in its Follio style. Requires resumeId from list_resumes. Optional layout: "letter" (default), "a4", or "continuous" (one long page). The link works for 10 minutes without signing in, and anyone with it can download that PDF, so give it only to the user. If it expires, call this again.',
+    inputSchema: withResumeId({
+      layout: {
+        type: 'string',
+        enum: [...RESUME_DOWNLOAD_LAYOUTS],
+        description: 'Page size: "letter" (default), "a4", or "continuous".',
+      },
+    }),
+    requiredScope: 'follio.read',
+    readOnly: true,
   }),
   defineTool({
     name: 'open_in_builder',
@@ -369,6 +386,7 @@ export const toolInputSchemas = {
   get_resume: ResumeRefSchema,
   create_resume: CreateResumeSchema,
   clone_resume: CloneResumeSchema,
+  download_resume: DownloadResumeSchema,
   open_in_builder: ResumeRefSchema,
   rename_resume: RenameResumeSchema,
   delete_resumes: DeleteResumesSchema,

@@ -186,7 +186,7 @@ function openButton(resume: Resume, resumes: ResumeItem[]): HTMLElement {
   const button = el('button', 'button', 'Open in Follio ↗');
   button.setAttribute('type', 'button');
   const status = el('p', 'small muted');
-  const wrapper = el('div', 'open');
+  const wrapper = el('div', 'action');
   wrapper.append(button, status);
 
   button.addEventListener('click', async () => {
@@ -211,6 +211,41 @@ function openButton(resume: Resume, resumes: ResumeItem[]): HTMLElement {
       status.textContent = opened.isError
         ? `Couldn't open a new tab. Go to ${builderUrl} — “${resume.title}” is open there.`
         : `Opened “${resume.title}” in the Follio builder.`;
+    } catch (failure) {
+      status.className = 'error';
+      status.textContent = failure instanceof Error ? failure.message : String(failure);
+    } finally {
+      button.removeAttribute('disabled');
+    }
+  });
+  return wrapper;
+}
+
+// DOWNLOAD PDF: download_resume returns a signed link that works for 10 minutes without signing
+// in (lib/resume-download-link.ts); the host opens it, and the browser downloads the PDF.
+function downloadButton(resume: Resume): HTMLElement {
+  const button = el('button', 'button', 'Download PDF');
+  button.setAttribute('type', 'button');
+  const status = el('p', 'small muted');
+  const wrapper = el('div', 'action');
+  wrapper.append(button, status);
+
+  button.addEventListener('click', async () => {
+    button.setAttribute('disabled', '');
+    status.className = 'small muted';
+    status.textContent = 'Making the PDF link…';
+    try {
+      const result = (await app.callServerTool({
+        name: 'download_resume',
+        arguments: { resumeId: resume.resumeId },
+      })) as ToolResult;
+      if (result.isError) throw new Error(textOf(result) || 'Could not make a download link.');
+      const { downloadUrl } = JSON.parse(textOf(result)) as { downloadUrl: string };
+
+      const opened = await app.openLink({ url: downloadUrl });
+      status.textContent = opened.isError
+        ? `Couldn't open the link. Ask Claude to download “${resume.title}” instead.`
+        : 'Downloading… The PDF can take a few seconds to make.';
     } catch (failure) {
       status.className = 'error';
       status.textContent = failure instanceof Error ? failure.message : String(failure);
@@ -367,7 +402,9 @@ async function showResume(resumeId: string, resumes: ResumeItem[]) {
   for (const skill of resume.skills) skills.append(el('span', 'chip', skill));
 
   const top = el('div', 'detail-top');
-  top.append(back, openButton(resume, resumes));
+  const actions = el('div', 'actions');
+  actions.append(downloadButton(resume), openButton(resume, resumes));
+  top.append(back, actions);
 
   root.replaceChildren(
     top,
