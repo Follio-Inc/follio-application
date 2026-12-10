@@ -195,6 +195,10 @@ model ProfileSection {
   /// Null = off. "REPEATS" = only orgs with 2+ consecutive entries.
   /// "ALL" = every entry uses org-on-top + vertical line (different orgs stay separate).
   entryGrouping String?
+  /// Concise menu layout for this section's entries.
+  /// Null = section default: chocolate-box for certifications and awards, off everywhere else.
+  /// OFF | VERTICAL | HORIZONTAL | PILLS | CHOCOLATE
+  conciseLayout String?
   createdAt     DateTime          @default(now())
   updatedAt     DateTime          @updatedAt
   profile       Profile           @relation(fields: [profileId], references: [id], onDelete: Cascade)

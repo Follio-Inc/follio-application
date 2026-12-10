@@ -35,6 +35,7 @@
  * ───────────────────────────────────────────────────────────────────────────
  */
 
+import { isHtmlEmpty } from '@/lib/html-utils';
 import type { PublicProfile } from '@/types';
 
 /** Minimal section shape needed by the filter (avoids Prisma import in client code). */
@@ -80,7 +81,7 @@ function filterSkillGroups(
 ): PublicProfile['skillGroups'] {
   return (groups || [])
     .map((group) => ({ ...group, skills: filterVisible(group.skills) }))
-    .filter((group) => group.skills.length > 0);
+    .filter((group) => group.skills.length > 0 || !isHtmlEmpty(group.skillsHtml));
 }
 
 /**

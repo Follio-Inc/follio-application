@@ -141,7 +141,7 @@ export function AiAssistantsSection() {
               you confirm.
             </li>
             <li>
-              Every change also appears in the builder under Edit with AI, where you can review or
+              Every change also appears in the builder under AI Assistant, where you can review or
               undo it.
             </li>
           </ol>

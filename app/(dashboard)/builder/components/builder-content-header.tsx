@@ -30,13 +30,13 @@ export function BuilderContentHeader({ aiOpen = false, onToggleAi }: BuilderCont
 
   return (
     <div className="sticky top-0 z-20 flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border/20 bg-background/95 px-5 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:px-8">
-      <span className="text-eyebrow">{aiOpen ? 'Edit with AI' : 'Content'}</span>
-      <div className="flex items-center gap-3">
+      <span className="text-eyebrow">{aiOpen ? 'AI Assistant' : 'Content'}</span>
+      <div className="flex items-center gap-2">
         {(hasUnsaved || isSaving) && (
           <>
             <span
               className={cn(
-                'hidden text-[11px] font-medium sm:inline',
+                'mr-1 hidden text-[11px] font-medium sm:inline',
                 isSaving ? 'text-muted-foreground' : 'text-amber-600 dark:text-amber-500'
               )}
               role="status"
@@ -72,7 +72,7 @@ export function BuilderContentHeader({ aiOpen = false, onToggleAi }: BuilderCont
             ) : (
               <Sparkles className="h-3.5 w-3.5" aria-hidden />
             )}
-            {aiOpen ? 'Back to editor' : 'Edit with AI'}
+            {aiOpen ? 'Back to editor' : 'AI Assistant'}
           </button>
         )}
       </div>

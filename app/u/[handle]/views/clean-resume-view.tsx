@@ -69,6 +69,7 @@ import {
   ResumeEntryTitle,
 } from '@/components/heading-tags/resume-heading-tags';
 import { displayEntryDurationFrom } from '@/lib/entry-duration';
+import { organizationBesideName } from '@/lib/section-concise-layout';
 import { ResumeEntryGroups } from '@/components/section-subheadings/resume-entry-groups';
 import { HEADER_SECTION_TYPES, type ResumeDesign } from '@/types';
 
@@ -633,6 +634,7 @@ function ExperienceSection({
   highlights,
   subHeadings,
   entryGrouping,
+  conciseLayout,
 }: {
   experiences: PublicProfile['workExperiences'];
   totalExperience?: string | null;
@@ -643,6 +645,7 @@ function ExperienceSection({
   highlights?: ResumeGlance | null;
   subHeadings?: unknown;
   entryGrouping?: unknown;
+  conciseLayout?: unknown;
 }) {
   const redline = useContext(RedlineContext);
   if (!experiences || experiences.length === 0) return null;
@@ -662,6 +665,8 @@ function ExperienceSection({
         grouping={entryGrouping}
         orgOf={(exp) => exp.company}
         locationOf={(exp) => exp.location}
+        sectionType="EXPERIENCE"
+        conciseLayout={conciseLayout}
       >
         {(exp, ctx) => (
           <ExperienceEntry
@@ -697,11 +702,13 @@ function EducationSection({
   variant = 'default',
   subHeadings,
   entryGrouping,
+  conciseLayout,
 }: {
   educations: PublicProfile['educations'];
   variant?: 'default' | 'atelier';
   subHeadings?: unknown;
   entryGrouping?: unknown;
+  conciseLayout?: unknown;
 }) {
   if (!educations || educations.length === 0) return null;
 
@@ -714,6 +721,8 @@ function EducationSection({
         grouping={entryGrouping}
         orgOf={(edu) => edu.institution}
         locationOf={(edu) => edu.location}
+        sectionType="EDUCATION"
+        conciseLayout={conciseLayout}
       >
         {(edu, ctx) => {
           const degreeLine = [edu.degree, edu.fieldOfStudy].filter(Boolean).join(' in ');
@@ -877,16 +886,23 @@ function SkillsSection({
 function ProjectsSection({
   projects,
   subHeadings,
+  conciseLayout,
 }: {
   projects: PublicProfile['projects'];
   subHeadings?: unknown;
+  conciseLayout?: unknown;
 }) {
   if (!projects || projects.length === 0) return null;
 
   return (
     <section className="resume-section">
       <SectionDivider title="PROJECTS" />
-      <ResumeEntryGroups items={projects} subHeadings={subHeadings}>
+      <ResumeEntryGroups
+        items={projects}
+        subHeadings={subHeadings}
+        sectionType="PROJECTS"
+        conciseLayout={conciseLayout}
+      >
         {(project) => {
           const dateRange = formatDateRange(project.startDate, project.endDate, project.isCurrent);
           const description = project.customDescription || project.shortDesc || project.description;
@@ -950,10 +966,12 @@ function CertificationsSection({
   certifications,
   subHeadings,
   entryGrouping,
+  conciseLayout,
 }: {
   certifications: PublicProfile['certifications'];
   subHeadings?: unknown;
   entryGrouping?: unknown;
+  conciseLayout?: unknown;
 }) {
   if (!certifications || certifications.length === 0) return null;
 
@@ -966,10 +984,13 @@ function CertificationsSection({
         grouping={entryGrouping}
         orgOf={(cert) => cert.issuer}
         compact
+        sectionType="CERTIFICATIONS"
+        conciseLayout={conciseLayout}
       >
         {(cert, ctx) => {
           const issuedDate = formatResumeDate(cert.issueDate);
           const expDate = cert.expirationDate ? formatResumeDate(cert.expirationDate) : null;
+          const org = organizationBesideName(cert.name, cert.issuer, ctx.grouped);
 
           return (
             <div
@@ -979,7 +1000,7 @@ function CertificationsSection({
               }
             >
               <span className="resume-entry-inline-title">{cert.name}</span>
-              {!ctx.grouped && <span className="resume-entry-inline-issuer"> — {cert.issuer}</span>}
+              {org ? <span className="resume-entry-inline-issuer"> — {org}</span> : null}
               {issuedDate && (
                 <span className="resume-entry-inline-date">
                   {' '}
@@ -1004,11 +1025,13 @@ function AwardsSection({
   title = 'AWARDS & RECOGNITION',
   subHeadings,
   entryGrouping,
+  conciseLayout,
 }: {
   awards: PublicProfile['awards'];
   title?: string;
   subHeadings?: unknown;
   entryGrouping?: unknown;
+  conciseLayout?: unknown;
 }) {
   if (!awards || awards.length === 0) return null;
 
@@ -1021,9 +1044,12 @@ function AwardsSection({
         grouping={entryGrouping}
         orgOf={(award) => award.issuer}
         compact
+        sectionType="AWARDS"
+        conciseLayout={conciseLayout}
       >
         {(award, ctx) => {
           const awardDate = formatResumeDate(award.date);
+          const org = organizationBesideName(award.title, award.issuer, ctx.grouped);
 
           return (
             <div
@@ -1033,9 +1059,7 @@ function AwardsSection({
               }
             >
               <span className="resume-entry-inline-title">{award.title}</span>
-              {award.issuer && !ctx.grouped && (
-                <span className="resume-entry-inline-issuer"> — {award.issuer}</span>
-              )}
+              {org ? <span className="resume-entry-inline-issuer"> — {org}</span> : null}
               {awardDate && <span className="resume-entry-inline-date"> ({awardDate})</span>}
               {award.description && (
                 <p className="resume-entry-inline-description">{award.description}</p>
@@ -1055,16 +1079,24 @@ function AwardsSection({
 function PublicationsSection({
   items,
   subHeadings,
+  conciseLayout,
 }: {
   items: PublicationItem[];
   subHeadings?: unknown;
+  conciseLayout?: unknown;
 }) {
   if (!items || items.length === 0) return null;
 
   return (
     <section className="resume-section">
       <SectionDivider title="PUBLICATIONS" />
-      <ResumeEntryGroups items={items} subHeadings={subHeadings} compact>
+      <ResumeEntryGroups
+        items={items}
+        subHeadings={subHeadings}
+        compact
+        sectionType="PUBLICATIONS"
+        conciseLayout={conciseLayout}
+      >
         {(pub) => (
           <div key={pub.id} className="resume-publication">
             <p className="resume-publication-title">
@@ -1095,10 +1127,12 @@ function VolunteeringSection({
   items,
   subHeadings,
   entryGrouping,
+  conciseLayout,
 }: {
   items: VolunteeringItem[];
   subHeadings?: unknown;
   entryGrouping?: unknown;
+  conciseLayout?: unknown;
 }) {
   if (!items || items.length === 0) return null;
 
@@ -1110,6 +1144,8 @@ function VolunteeringSection({
         subHeadings={subHeadings}
         grouping={entryGrouping}
         orgOf={(vol) => vol.organization}
+        sectionType="VOLUNTEERING"
+        conciseLayout={conciseLayout}
       >
         {(vol, ctx) => {
           const dateRange =
@@ -1240,6 +1276,8 @@ function CustomSection({ section }: { section: ProfileSection }) {
           subHeadings={section.subHeadings}
           grouping={section.entryGrouping}
           orgOf={(item) => item.subtitle}
+          sectionType="CUSTOM"
+          conciseLayout={section.conciseLayout}
         >
           {(item: CustomSectionItem, ctx) => {
             const dateRange =
@@ -1359,6 +1397,7 @@ export function CleanResumeView({
             highlights={highlights}
             subHeadings={section.subHeadings}
             entryGrouping={section.entryGrouping}
+            conciseLayout={section.conciseLayout}
           />
         );
       case 'EDUCATION':
@@ -1369,6 +1408,7 @@ export function CleanResumeView({
             variant={isAtelier ? 'atelier' : 'default'}
             subHeadings={section.subHeadings}
             entryGrouping={section.entryGrouping}
+            conciseLayout={section.conciseLayout}
           />
         );
       case 'SKILLS':
@@ -1379,6 +1419,7 @@ export function CleanResumeView({
             key={section.id}
             projects={profile.projects}
             subHeadings={section.subHeadings}
+            conciseLayout={section.conciseLayout}
           />
         );
       case 'CERTIFICATIONS':
@@ -1388,6 +1429,7 @@ export function CleanResumeView({
             certifications={profile.certifications}
             subHeadings={section.subHeadings}
             entryGrouping={section.entryGrouping}
+            conciseLayout={section.conciseLayout}
           />
         );
       case 'AWARDS':
@@ -1398,6 +1440,7 @@ export function CleanResumeView({
             title={isAtelier ? 'AWARDS' : 'AWARDS & RECOGNITION'}
             subHeadings={section.subHeadings}
             entryGrouping={section.entryGrouping}
+            conciseLayout={section.conciseLayout}
           />
         );
       case 'PUBLICATIONS':
@@ -1406,6 +1449,7 @@ export function CleanResumeView({
             key={section.id}
             items={getCustomContentItems<PublicationItem>(section)}
             subHeadings={section.subHeadings}
+            conciseLayout={section.conciseLayout}
           />
         );
       case 'VOLUNTEERING':
@@ -1415,6 +1459,7 @@ export function CleanResumeView({
             items={getCustomContentItems<VolunteeringItem>(section)}
             subHeadings={section.subHeadings}
             entryGrouping={section.entryGrouping}
+            conciseLayout={section.conciseLayout}
           />
         );
       case 'LANGUAGES':

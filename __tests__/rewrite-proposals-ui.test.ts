@@ -180,23 +180,15 @@ describe('the pattern that broke it cannot come back', () => {
 // ============================================================================
 
 describe('the AI Resume Assistant keeps its four evaluations and gains a fifth action', () => {
-  it('still offers the four read-only evaluations', () => {
-    for (const focus of ['general', 'jd', 'role', 'keywords']) {
+  it('still offers the read-only evaluations', () => {
+    for (const focus of ['general', 'jd', 'role']) {
       expect(assistant).toContain(`focus: '${focus}'`);
-    }
-    for (const label of [
-      'General Resume Evaluation',
-      'Job Description Evaluation',
-      'Target Role Evaluation',
-      'Missing Keywords',
-    ]) {
-      expect(assistant).toContain(label);
     }
   });
 
-  it('adds Generate AI Improvements as a separate action', () => {
-    expect(assistant).toContain('Generate AI Improvements');
-    expect(assistant).toContain('startRewrite');
+  it('offers Verified rewrites as a separate action after a check', () => {
+    expect(assistant).toContain('Draft verified rewrites instead');
+    expect(assistant).toContain('onVerify={() => startRewriteFor(followUp.rewrite)}');
   });
 
   it('keeps rewriting out of the evaluation list, so an evaluation cannot become one', () => {
@@ -209,8 +201,8 @@ describe('the AI Resume Assistant keeps its four evaluations and gains a fifth a
     expect(actionsBlock).not.toMatch(/rewrite|improvement/i);
   });
 
-  it('opens a different dialog for rewriting than for evaluating', () => {
-    expect(assistant).toContain('<AnalyzeResumeDialog');
+  it('uses a different surface for rewriting than for evaluating', () => {
+    expect(assistant).toContain('<ResumeAnalysisView');
     expect(assistant).toContain('<RewriteProposalsDialog');
   });
 

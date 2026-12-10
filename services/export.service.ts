@@ -43,6 +43,14 @@ import {
   parseEntryGrouping,
   type EntryGroupingMode,
 } from '@/lib/section-entry-grouping';
+import {
+  conciseMenuHtml,
+  organizationBesideName,
+  resolveConciseLayout,
+  toConcisePiece,
+  type ConciseLayout,
+  type ConciseSource,
+} from '@/lib/section-concise-layout';
 import { groupEntriesBySubheadings, hasLabeledSubheadingGroups } from '@/lib/section-subheadings';
 import { resolveSkillCategoryLabel, skillGroupsHaveCategoryLabels } from '@/lib/skills/groups';
 import { displayEntryDurationFrom, wrapEntrySubtitleHtml } from '@/lib/entry-duration';
@@ -460,7 +468,8 @@ export function toPlainText(profile: FullProfile): string {
             lines.push('CERTIFICATIONS');
             lines.push('-'.repeat(50));
             visibleCerts.forEach((cert) => {
-              lines.push(`${cert.name} - ${cert.issuer}`);
+              const org = organizationBesideName(cert.name, cert.issuer);
+              lines.push(org ? `${cert.name} - ${org}` : cert.name);
               if (cert.issueDate) lines.push(`Issued: ${formatDate(cert.issueDate)}`);
             });
             lines.push('');
@@ -474,7 +483,8 @@ export function toPlainText(profile: FullProfile): string {
             lines.push('-'.repeat(50));
             visibleAwards.forEach((award) => {
               lines.push(award.title);
-              if (award.issuer) lines.push(award.issuer);
+              const org = organizationBesideName(award.title, award.issuer);
+              if (org) lines.push(org);
               if (award.date) lines.push(formatDate(award.date));
               if (award.description) lines.push(award.description);
             });
@@ -607,6 +617,29 @@ function orgGroupedEntriesHtml<T extends { id: string }>(
   return `<div class="resume-entries${compactClass}">${inner}</div>`;
 }
 
+function conciseGroupsHtml<T extends { id: string }>(
+  items: T[],
+  subHeadings: unknown,
+  sectionType: string,
+  layout: Exclude<ConciseLayout, 'off'>
+): string {
+  const menu = (entries: T[]) =>
+    conciseMenuHtml(
+      entries.map((item) => toConcisePiece(sectionType, item as ConciseSource)),
+      layout
+    );
+  const groups = groupEntriesBySubheadings(items, subHeadings);
+  if (!hasLabeledSubheadingGroups(groups)) return menu(items);
+  return groups
+    .map((group) => {
+      const heading = group.label
+        ? `<p class="resume-subheading">${escapeHtml(group.label)}</p>`
+        : '';
+      return `<div class="resume-entry-group">${heading}${menu(group.entries)}</div>`;
+    })
+    .join('');
+}
+
 function groupedEntriesHtml<T extends { id: string }>(
   items: T[],
   subHeadings: unknown,
@@ -618,8 +651,17 @@ function groupedEntriesHtml<T extends { id: string }>(
         grouping?: unknown;
         orgOf?: (item: T) => string | null | undefined;
         locationOf?: (item: T) => string | null | undefined;
+        sectionType?: string;
+        conciseLayout?: unknown;
       } = false
 ): string {
+  const sectionType = typeof options === 'boolean' ? undefined : options.sectionType;
+  const storedConcise = typeof options === 'boolean' ? undefined : options.conciseLayout;
+  const concise = sectionType ? resolveConciseLayout(storedConcise, sectionType) : 'off';
+  if (sectionType && concise !== 'off') {
+    return conciseGroupsHtml(items, subHeadings, sectionType, concise);
+  }
+
   const compact = typeof options === 'boolean' ? options : (options.compact ?? false);
   const grouping = typeof options === 'boolean' ? undefined : options.grouping;
   const orgOf = typeof options === 'boolean' ? undefined : options.orgOf;
@@ -694,7 +736,8 @@ function experienceSectionHtml(
   profile: FullProfile,
   atelier = false,
   subHeadings?: unknown,
-  entryGrouping?: unknown
+  entryGrouping?: unknown,
+  conciseLayout?: unknown
 ): string {
   const items = (profile.workExperiences ?? []).filter((e) => e.isVisible !== false);
   if (items.length === 0) return '';
@@ -772,6 +815,8 @@ function experienceSectionHtml(
       grouping: entryGrouping,
       orgOf: (exp) => exp.company,
       locationOf: (exp) => exp.location,
+      sectionType: 'EXPERIENCE',
+      conciseLayout,
     }
   );
 
@@ -794,7 +839,8 @@ function educationSectionHtml(
   profile: FullProfile,
   atelier = false,
   subHeadings?: unknown,
-  entryGrouping?: unknown
+  entryGrouping?: unknown,
+  conciseLayout?: unknown
 ): string {
   const items = (profile.educations ?? []).filter((e) => e.isVisible !== false);
   if (items.length === 0) return '';
@@ -865,6 +911,8 @@ function educationSectionHtml(
       grouping: entryGrouping,
       orgOf: (edu) => edu.institution,
       locationOf: (edu) => edu.location,
+      sectionType: 'EDUCATION',
+      conciseLayout,
     }
   );
 
@@ -930,29 +978,36 @@ function skillsSectionHtml(profile: FullProfile, options: { stacked?: boolean } 
   </section>`;
 }
 
-function projectsSectionHtml(profile: FullProfile, subHeadings?: unknown): string {
+function projectsSectionHtml(
+  profile: FullProfile,
+  subHeadings?: unknown,
+  conciseLayout?: unknown
+): string {
   const items = (profile.projects ?? []).filter(
     (p) => p.isVisible !== false && p.showOnResume !== false
   );
   if (items.length === 0) return '';
 
-  const entries = groupedEntriesHtml(items, subHeadings, (p) => {
-    const dateRange = formatDateRange(p.startDate, p.endDate, p.isCurrent);
-    const description = p.customDescription || p.shortDesc || p.description;
-    const descHtml =
-      description && containsHtmlFormatting(description)
-        ? `<div class="resume-entry-description resume-rich-html">${sanitizeRichHtml(description)}</div>`
-        : description
-          ? `<div class="resume-entry-description resume-rich-html">${escapeHtml(description)}</div>`
-          : '';
+  const entries = groupedEntriesHtml(
+    items,
+    subHeadings,
+    (p) => {
+      const dateRange = formatDateRange(p.startDate, p.endDate, p.isCurrent);
+      const description = p.customDescription || p.shortDesc || p.description;
+      const descHtml =
+        description && containsHtmlFormatting(description)
+          ? `<div class="resume-entry-description resume-rich-html">${sanitizeRichHtml(description)}</div>`
+          : description
+            ? `<div class="resume-entry-description resume-rich-html">${escapeHtml(description)}</div>`
+            : '';
 
-    let highlightsHtml = '';
-    if (p.highlights && p.highlights.length > 0) {
-      const lis = p.highlights.map((h) => resumeBulletListItemHtml(h)).join('');
-      highlightsHtml = `<ul class="resume-bullets">${lis}</ul>`;
-    }
+      let highlightsHtml = '';
+      if (p.highlights && p.highlights.length > 0) {
+        const lis = p.highlights.map((h) => resumeBulletListItemHtml(h)).join('');
+        highlightsHtml = `<ul class="resume-bullets">${lis}</ul>`;
+      }
 
-    return `
+      return `
       <div class="resume-entry">
         <div class="resume-entry-header">
           <div class="resume-entry-title-block">
@@ -964,7 +1019,9 @@ function projectsSectionHtml(profile: FullProfile, subHeadings?: unknown): strin
         ${descHtml}
         ${highlightsHtml}
       </div>`;
-  });
+    },
+    { sectionType: 'PROJECTS', conciseLayout }
+  );
 
   return `
   <section class="resume-section">
@@ -976,7 +1033,8 @@ function projectsSectionHtml(profile: FullProfile, subHeadings?: unknown): strin
 function certificationsSectionHtml(
   profile: FullProfile,
   subHeadings?: unknown,
-  entryGrouping?: unknown
+  entryGrouping?: unknown,
+  conciseLayout?: unknown
 ): string {
   const items = (profile.certifications ?? []).filter((c) => c.isVisible !== false);
   if (items.length === 0) return '';
@@ -988,14 +1046,21 @@ function certificationsSectionHtml(
       const issuedDate = formatResumeDate(cert.issueDate);
       const expDate = cert.expirationDate ? formatResumeDate(cert.expirationDate) : null;
       const grouped = ctx?.grouped === true;
+      const org = organizationBesideName(cert.name, cert.issuer, grouped);
       return `
       <div class="resume-entry-inline${grouped ? ' resume-org-role' : ''}">
         <span class="resume-entry-inline-title">${escapeHtml(cert.name)}</span>
-        ${grouped ? '' : `<span class="resume-entry-inline-issuer"> — ${escapeHtml(cert.issuer)}</span>`}
+        ${org ? `<span class="resume-entry-inline-issuer"> — ${escapeHtml(org)}</span>` : ''}
         ${issuedDate ? `<span class="resume-entry-inline-date"> (${issuedDate}${expDate ? `, expires ${expDate}` : ''})</span>` : ''}
       </div>`;
     },
-    { compact: true, grouping: entryGrouping, orgOf: (cert) => cert.issuer }
+    {
+      compact: true,
+      grouping: entryGrouping,
+      orgOf: (cert) => cert.issuer,
+      sectionType: 'CERTIFICATIONS',
+      conciseLayout,
+    }
   );
 
   return `
@@ -1009,7 +1074,8 @@ function awardsSectionHtml(
   profile: FullProfile,
   title = 'AWARDS & RECOGNITION',
   subHeadings?: unknown,
-  entryGrouping?: unknown
+  entryGrouping?: unknown,
+  conciseLayout?: unknown
 ): string {
   const items = (profile.awards ?? []).filter((a) => a.isVisible !== false);
   if (items.length === 0) return '';
@@ -1020,15 +1086,22 @@ function awardsSectionHtml(
     (award, ctx) => {
       const awardDate = formatResumeDate(award.date);
       const grouped = ctx?.grouped === true;
+      const org = organizationBesideName(award.title, award.issuer, grouped);
       return `
       <div class="resume-entry-inline${grouped ? ' resume-org-role' : ''}">
         <span class="resume-entry-inline-title">${escapeHtml(award.title)}</span>
-        ${award.issuer && !grouped ? `<span class="resume-entry-inline-issuer"> — ${escapeHtml(award.issuer)}</span>` : ''}
+        ${org ? `<span class="resume-entry-inline-issuer"> — ${escapeHtml(org)}</span>` : ''}
         ${awardDate ? `<span class="resume-entry-inline-date"> (${awardDate})</span>` : ''}
         ${award.description ? `<p class="resume-entry-inline-description">${escapeHtml(award.description)}</p>` : ''}
       </div>`;
     },
-    { compact: true, grouping: entryGrouping, orgOf: (award) => award.issuer }
+    {
+      compact: true,
+      grouping: entryGrouping,
+      orgOf: (award) => award.issuer,
+      sectionType: 'AWARDS',
+      conciseLayout,
+    }
   );
 
   return `
@@ -1038,7 +1111,11 @@ function awardsSectionHtml(
   </section>`;
 }
 
-function publicationsSectionHtml(items: PublicationItem[], subHeadings?: unknown): string {
+function publicationsSectionHtml(
+  items: PublicationItem[],
+  subHeadings?: unknown,
+  conciseLayout?: unknown
+): string {
   if (!items || items.length === 0) return '';
 
   const visible = items.filter((p) => p.isVisible !== false);
@@ -1060,7 +1137,7 @@ function publicationsSectionHtml(items: PublicationItem[], subHeadings?: unknown
           .join(', ')}</p>
       </div>`;
     },
-    true
+    { compact: true, sectionType: 'PUBLICATIONS', conciseLayout }
   );
 
   return `
@@ -1073,7 +1150,8 @@ function publicationsSectionHtml(items: PublicationItem[], subHeadings?: unknown
 function volunteeringSectionHtml(
   items: VolunteeringItem[],
   subHeadings?: unknown,
-  entryGrouping?: unknown
+  entryGrouping?: unknown,
+  conciseLayout?: unknown
 ): string {
   if (!items || items.length === 0) return '';
 
@@ -1096,7 +1174,12 @@ function volunteeringSectionHtml(
         ${vol.description ? `<p class="resume-entry-description">${escapeHtml(vol.description)}</p>` : ''}
       </div>`;
     },
-    { grouping: entryGrouping, orgOf: (vol) => vol.organization }
+    {
+      grouping: entryGrouping,
+      orgOf: (vol) => vol.organization,
+      sectionType: 'VOLUNTEERING',
+      conciseLayout,
+    }
   );
 
   return `
@@ -1198,7 +1281,12 @@ function customSectionHtml(section: ProfileSection): string {
           ${item.description ? `<p class="resume-entry-description">${escapeHtml(item.description)}</p>` : ''}
         </div>`;
       },
-      { grouping: section.entryGrouping, orgOf: (item) => item.subtitle }
+      {
+        grouping: section.entryGrouping,
+        orgOf: (item) => item.subtitle,
+        sectionType: 'CUSTOM',
+        conciseLayout: section.conciseLayout,
+      }
     );
   }
 
@@ -1234,40 +1322,50 @@ function renderSectionHtml(
         profile,
         options.atelier === true,
         section.subHeadings,
-        section.entryGrouping
+        section.entryGrouping,
+        section.conciseLayout
       );
     case 'EDUCATION':
       return educationSectionHtml(
         profile,
         options.atelier === true,
         section.subHeadings,
-        section.entryGrouping
+        section.entryGrouping,
+        section.conciseLayout
       );
     case 'SKILLS':
       return skillsSectionHtml(profile, {
         stacked: options.stackedSkills === true,
       });
     case 'PROJECTS':
-      return projectsSectionHtml(profile, section.subHeadings);
+      return projectsSectionHtml(profile, section.subHeadings, section.conciseLayout);
     case 'CERTIFICATIONS':
-      return certificationsSectionHtml(profile, section.subHeadings, section.entryGrouping);
+      return certificationsSectionHtml(
+        profile,
+        section.subHeadings,
+        section.entryGrouping,
+        section.conciseLayout
+      );
     case 'AWARDS':
       return awardsSectionHtml(
         profile,
         options.atelier ? 'AWARDS' : 'AWARDS & RECOGNITION',
         section.subHeadings,
-        section.entryGrouping
+        section.entryGrouping,
+        section.conciseLayout
       );
     case 'PUBLICATIONS':
       return publicationsSectionHtml(
         getCustomContentItems<PublicationItem>(section),
-        section.subHeadings
+        section.subHeadings,
+        section.conciseLayout
       );
     case 'VOLUNTEERING':
       return volunteeringSectionHtml(
         getCustomContentItems<VolunteeringItem>(section),
         section.subHeadings,
-        section.entryGrouping
+        section.entryGrouping,
+        section.conciseLayout
       );
     case 'LANGUAGES':
       return languagesSectionHtml(getCustomContentItems<LanguageItem>(section));
@@ -1592,6 +1690,23 @@ const RESUME_CSS = `
   .resume-entry-inline-date { color: #777; font-size: 12px; }
   .resume-entry-inline-description { font-size: 12px; color: #666; margin: 2px 0 0 0; padding-left: 12px; }
 
+  .resume-concise { font-size: 13px; line-height: 1.45; margin: 0; }
+  .resume-concise-vertical { display: flex; flex-direction: column; gap: 2px; }
+  .resume-concise-line { margin: 0; }
+  .resume-concise-note { color: #555; font-weight: 400; }
+  .resume-concise-horizontal { margin: 0; }
+  .resume-concise-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .resume-concise-pill {
+    display: inline-flex; align-items: center; border: 1px solid #d4d4d4;
+    border-radius: 999px; padding: 1px 8px; font-size: 12px; line-height: 1.4;
+  }
+  .resume-concise-trays { display: flex; flex-direction: column; gap: 6px; }
+  .resume-concise-tray-name { font-weight: 600; margin: 0; }
+  .resume-concise-tray-pieces { margin: 0; line-height: 1.55; text-align: left; }
+  .resume-concise-piece { white-space: nowrap; }
+  .resume-concise-tray-justified { text-align: justify; text-align-last: justify; }
+  .resume-concise a { color: inherit; text-decoration: none; border-bottom: 1px dotted currentColor; }
+
   /* Publications */
   .resume-publication { margin-bottom: 10px; }
   .resume-publication-title { font-weight: 600; margin: 0; }
@@ -1649,6 +1764,8 @@ const RESUME_CSS = `
   [data-resume-theme='dark'] .resume-entry-inline-issuer { color: #a0a0a0; }
   [data-resume-theme='dark'] .resume-entry-inline-date { color: #888; }
   [data-resume-theme='dark'] .resume-entry-inline-description { color: #888; }
+  [data-resume-theme='dark'] .resume-concise-note { color: #a0a0a0; }
+  [data-resume-theme='dark'] .resume-concise-pill { border-color: #4a4a4a; }
   [data-resume-theme='dark'] .resume-publication-authors { color: #a0a0a0; }
   [data-resume-theme='dark'] .resume-publication-meta { color: #888; }
 

@@ -235,3 +235,71 @@ describe('highlights drawn into the resume', () => {
     expect((html.match(/resume-org-name/g) ?? []).length).toBe(2);
   });
 });
+
+describe('concise entry layouts on the resume', () => {
+  const conciseProfile = {
+    ...profile,
+    certifications: [
+      {
+        id: 'c1',
+        name: 'CKAD',
+        issuer: 'CNCF',
+        credentialUrl: 'https://example.com/ckad',
+        isVisible: true,
+      },
+      {
+        id: 'c2',
+        name: 'Solutions Architect',
+        issuer: 'Amazon',
+        isVisible: true,
+      },
+    ],
+    sections: [
+      ...profile.sections,
+      { id: 's2', type: 'CERTIFICATIONS', title: 'Certifications', isVisible: true, sortOrder: 2 },
+    ],
+  } as unknown as PublicProfile;
+
+  it('keeps experience as full entries and writes certifications as a chocolate-box', () => {
+    const html = renderToStaticMarkup(<CleanResumeView profile={conciseProfile} />);
+
+    expect(html).toContain('Staff engineer');
+    expect(html).toContain('Cut checkout latency');
+    expect(html).toContain('CKAD');
+    expect(html).toContain('— CNCF');
+    expect(html).toContain('Solutions Architect');
+    expect(html).toContain('— Amazon');
+    expect(html).not.toContain('resume-concise-tray-name');
+    expect(html).toContain('href="https://example.com/ckad"');
+    expect(html).not.toContain('resume-entry-inline');
+  });
+
+  it('uses the layout stored on the section', () => {
+    const html = renderToStaticMarkup(
+      <CleanResumeView
+        profile={
+          {
+            ...conciseProfile,
+            sections: [
+              { ...profile.sections[0], conciseLayout: 'HORIZONTAL' },
+              {
+                id: 's2',
+                type: 'CERTIFICATIONS',
+                title: 'Certifications',
+                isVisible: true,
+                sortOrder: 2,
+                conciseLayout: 'OFF',
+              },
+            ],
+          } as unknown as PublicProfile
+        }
+      />
+    );
+
+    expect(html).toContain('resume-concise-horizontal');
+    expect(html).toContain('Staff engineer');
+    expect(html).not.toContain('Cut checkout latency');
+    expect(html).toContain('resume-entry-inline');
+    expect(html).toContain('CKAD');
+  });
+});

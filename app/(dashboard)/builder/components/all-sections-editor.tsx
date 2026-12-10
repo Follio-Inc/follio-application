@@ -32,6 +32,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { ConciseLayoutControl } from '@/components/section-concise-layout/concise-layout-control';
 import { ContentOrgGroupFrom } from '@/components/section-entry-grouping/content-org-group';
 import { EntryGroupingControl } from '@/components/section-entry-grouping/entry-grouping-control';
 import { SortableSubheadingRow } from '@/components/section-subheadings/section-subheadings-editor';
@@ -40,6 +41,7 @@ import { Switch } from '@/components/ui/switch';
 import { notifyProfileUpdated } from '@/lib/events';
 import { useReorderPersist } from '@/lib/hooks/use-reorder-persist';
 import { useSectionReorderPersist } from '@/lib/hooks/use-section-reorder-persist';
+import { CONCISE_LAYOUT_SECTION_TYPES } from '@/lib/section-concise-layout';
 import {
   chunkMixedIdsByOrg,
   ENTRY_GROUPING_SECTION_TYPES,
@@ -73,8 +75,8 @@ import { cn } from '@/lib/utils';
 
 import { saveProfileDraft } from '../lib/save-profile-draft';
 import { AddSectionDialog } from './add-section-dialog';
-import { AiResumeAssistant } from './ai-resume-assistant';
 import { useBuilderStore } from './builder-store-provider';
+import { usePersistSectionConciseLayout } from './connected-section-concise-layout';
 import { usePersistSectionEntryGrouping } from './connected-section-entry-grouping';
 import { usePersistSectionSubHeadings } from './connected-section-subheadings';
 import { FormSaveBar } from './form-save-bar';
@@ -410,6 +412,7 @@ export function AllSectionsEditor() {
   });
   const persistSubHeadings = usePersistSectionSubHeadings();
   const persistEntryGrouping = usePersistSectionEntryGrouping();
+  const persistConciseLayout = usePersistSectionConciseLayout();
 
   type AnyReorderFn = (items: Array<{ id: string }>) => Promise<void>;
 
@@ -1445,6 +1448,10 @@ export function AllSectionsEditor() {
       isExpanded &&
       ENTRY_GROUPING_SECTION_TYPES.has(section.type) &&
       (section.type !== 'CUSTOM' || section.contentType !== 'FREEFORM');
+    const showConciseControl =
+      isExpanded &&
+      CONCISE_LAYOUT_SECTION_TYPES.has(section.type) &&
+      (section.type !== 'CUSTOM' || section.contentType !== 'FREEFORM');
     const subheadingsOn = isSubHeadingsEnabled(section.subHeadings);
     const subheadingSwitchId = `subheadings-${section.id}`;
 
@@ -1521,7 +1528,7 @@ export function AllSectionsEditor() {
               >
                 <div className="px-2 pb-6 sm:px-3">
                   <div className="ml-8 space-y-5">
-                    {(showSubheadingToggle || showGroupingToggle) && (
+                    {(showSubheadingToggle || showGroupingToggle || showConciseControl) && (
                       <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
                         {showSubheadingToggle && (
                           <div className="flex items-center gap-2">
@@ -1545,6 +1552,13 @@ export function AllSectionsEditor() {
                           <EntryGroupingControl
                             value={section.entryGrouping}
                             onChange={(mode) => persistEntryGrouping(section.id, mode)}
+                          />
+                        )}
+                        {showConciseControl && (
+                          <ConciseLayoutControl
+                            sectionType={section.type}
+                            value={section.conciseLayout}
+                            onChange={(layout) => persistConciseLayout(section.id, layout)}
                           />
                         )}
                       </div>
@@ -1623,14 +1637,7 @@ export function AllSectionsEditor() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      {/* Container spacing is main's (`space-y-2`, replacing the older
-          `space-y-4 pl-5`); the assistant is this branch's. Both sides changed
-          the same line for unrelated reasons. */}
       <div className="space-y-2">
-        {/* AI analysis entry points — above Header, not draggable, not a
-            ProfileSection (it edits nothing, so it has no row to reorder). */}
-        <AiResumeAssistant />
-
         {/* Pinned sections (BASIC_INFO) — always at top, not draggable */}
         {pinnedSections.map((section) =>
           renderSectionCard(section, <span className="flex h-8 w-6 shrink-0" aria-hidden />)

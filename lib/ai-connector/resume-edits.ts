@@ -174,7 +174,7 @@ export function suggestionMessage(result: {
       ? `${count(result.ignored, 'rewrite')} ignored: unknown or read-only ref, duplicate, or same as the original.`
       : null,
     result.saved > 0
-      ? 'Show the user each before and after. Call apply_resume_edits only after they confirm. They can also review these in Follio under Builder, Edit with AI.'
+      ? 'Show the user each before and after. Call apply_resume_edits only after they confirm. They can also review these in Follio under Builder, AI Assistant.'
       : null,
   ]
     .filter(Boolean)

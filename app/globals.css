@@ -1303,6 +1303,90 @@
     color: #888;
   }
 
+  /* Concise menus: vertical, horizontal, pills, chocolate-box */
+  .resume-concise {
+    font-size: 13px;
+    line-height: 1.45;
+    margin: 0;
+  }
+
+  .resume-concise-vertical {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .resume-concise-line {
+    margin: 0;
+  }
+
+  .resume-concise-note {
+    color: #555;
+    font-weight: 400;
+  }
+
+  .resume-paper-wrapper[data-resume-theme='dark'] .resume-concise-note {
+    color: #a0a0a0;
+  }
+
+  .resume-concise-horizontal {
+    margin: 0;
+  }
+
+  .resume-concise-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .resume-concise-pill {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid #d4d4d4;
+    border-radius: 999px;
+    padding: 1px 8px;
+    font-size: 12px;
+    line-height: 1.4;
+  }
+
+  .resume-paper-wrapper[data-resume-theme='dark'] .resume-concise-pill {
+    border-color: #4a4a4a;
+  }
+
+  .resume-concise-trays {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .resume-concise-tray-name {
+    font-weight: 600;
+    margin: 0;
+  }
+
+  .resume-concise-tray-pieces {
+    margin: 0;
+    line-height: 1.55;
+    text-align: left;
+  }
+
+  .resume-concise-piece {
+    white-space: nowrap;
+  }
+
+  /* A full row uses the same content width as other entries: the first name
+     stays at the left margin and the last name lands on the right margin. */
+  .resume-concise-tray-justified {
+    text-align: justify;
+    text-align-last: justify;
+  }
+
+  .resume-concise a {
+    color: inherit;
+    text-decoration: none;
+    border-bottom: 1px dotted currentColor;
+  }
+
   /* Publications */
   .resume-publication {
     margin-bottom: 10px;

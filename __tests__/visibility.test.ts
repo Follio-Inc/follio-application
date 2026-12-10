@@ -449,6 +449,24 @@ describe('applyVisibilityFilter', () => {
       expect(result.skillGroups[0].skills[0].name).toBe('React');
     });
 
+    it('keeps skill groups that only have skillsHtml content', () => {
+      const raw = buildProfile({
+        skillGroups: [
+          {
+            id: 'sg-html',
+            name: 'Capabilities',
+            skills: [],
+            skillsHtml: '<p style="text-align: justify">Content design and strategy</p>',
+          },
+        ] as unknown as PublicProfile['skillGroups'],
+      });
+      const result = applyVisibilityFilter(raw);
+
+      expect(result.skillGroups).toHaveLength(1);
+      expect(result.skillGroups[0].name).toBe('Capabilities');
+      expect(result.skillGroups[0].skillsHtml).toContain('Content design and strategy');
+    });
+
     it('removes projects where isVisible is false', () => {
       const raw = buildProfile({
         projects: [

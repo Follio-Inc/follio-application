@@ -43,9 +43,13 @@ function createPrismaClient(): PrismaClient {
     Prisma.dmmf.datamodel.models
       .find((model) => model.name === 'ProfileSection')
       ?.fields.map((field) => field.name) ?? [];
-  if (!sectionFields.includes('subHeadings') || !sectionFields.includes('entryGrouping')) {
+  if (
+    !sectionFields.includes('subHeadings') ||
+    !sectionFields.includes('entryGrouping') ||
+    !sectionFields.includes('conciseLayout')
+  ) {
     throw new Error(
-      'Prisma client is missing ProfileSection.subHeadings or entryGrouping. Run `npx prisma generate` and restart Next.js with a clean `.next` cache.'
+      'Prisma client is missing ProfileSection.subHeadings, entryGrouping, or conciseLayout. Run `npx prisma generate` and restart Next.js with a clean `.next` cache.'
     );
   }
 
@@ -70,8 +74,9 @@ function createPrismaClient(): PrismaClient {
  * ProfileSection fingerprint coverage → generation 11.
  * ProfileSection.entryGrouping → generation 12.
  * ResumeProposalBatch / ResumeEditProposal → generation 13.
+ * ProfileSection.conciseLayout → generation 14.
  */
-const PRISMA_CLIENT_GENERATION = 13;
+const PRISMA_CLIENT_GENERATION = 14;
 
 function schemaFieldFingerprint(): string {
   const modelNames = [

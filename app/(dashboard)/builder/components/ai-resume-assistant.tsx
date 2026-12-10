@@ -1,26 +1,27 @@
 'use client';
 
 /**
- * AI Resume Assistant — Builder CONTENT panel section.
+ * AI Resume Assistant — the agent checks inside the Builder's AI Assistant
+ * panel, and Verified rewrites as the way to act on one.
  *
- * Five entry points, rendered as a collapsible card above the pinned Header
- * section. Four are read-only evaluations that open the shared
- * `AnalyzeResumeDialog`, the single caller of
- * `POST /api/resumes/[resumeId]/agent`. Keyword analysis is the
- * job-description run presented keyword-first — not a separate agent and not
- * a separate endpoint.
+ * The panel is the single AI entry point in the Builder, and the checks come
+ * first: diagnosis, job postings and roles live only here. Each check opens in
+ * place through `ResumeAnalysisView`, which shares its request path with the
+ * Resumes page dialog — the only callers of
+ * `POST /api/resumes/[resumeId]/agent`. A finished check never changes the
+ * resume itself. It ends with two ways to act, both started by an explicit
+ * press: quick suggestions through the panel's composer, or Verified rewrites
+ * aimed at the same posting or role.
  *
- * The fifth, **Generate AI Improvements**, is the only one that can lead to a
- * resume being changed, and it is deliberately a different dialog rather than
- * a fifth tab in the evaluation one. Running an evaluation must never be a
- * way to end up with rewrites, so the two paths do not share a code path at
- * all.
+ * Verified rewrites is a separate dialog with its own approve-then-apply
+ * flow. Running an evaluation never produces rewrites, so the two paths do
+ * not share a code path at all.
  *
- * Billing: nothing runs on mount. Neither dialog is mounted with a resume
- * until the user clicks an action, so loading /builder costs nothing. Of the
- * four evaluations only General runs immediately on open; the others need a
- * job description or a role first. The rewrite dialog runs nothing on open —
- * generating is a separate, explicit press inside it.
+ * Billing: nothing runs on mount. A check is mounted only after the user
+ * picks it, so opening the panel costs nothing. Only the overall review runs
+ * immediately; the others need a job description or a role first. The
+ * rewrite dialog runs nothing on open — generating is a separate, explicit
+ * press inside it.
  *
  * This component is also where the Builder's draft and an applied suggestion
  * are kept from overwriting each other. It owns that coordination because it
@@ -36,13 +37,17 @@
  * session.
  */
 
-import { AnimatePresence, motion } from 'framer-motion';
-import { ChevronDown, FileSearch, FileText, Sparkles, Tags, Target, Wand2 } from 'lucide-react';
+import { ChevronRight, ShieldCheck, Sparkles } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useCallback, useState } from 'react';
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
 
-import { AnalyzeResumeDialog } from '@/app/(dashboard)/resumes/analyze-resume-dialog';
+import {
+  ANALYSIS_FOCUS_COPY,
+  ResumeAnalysisView,
+} from '@/app/(dashboard)/resumes/analyze-resume-dialog';
+import { Button } from '@/components/ui/button';
 import { notifyProfileUpdated } from '@/lib/events';
+import { RESUME_EDIT_LIMITS, type ResumeEditBrief } from '@/lib/resume-edit/types';
 import { cn } from '@/lib/utils';
 
 import {
@@ -50,59 +55,70 @@ import {
   evaluateApplyGate,
   patchForAppliedProposal,
 } from '../lib/apply-proposal-sync';
+import { useAiEditReview } from './ai-edit/ai-edit-review';
 import { useBuilderStore } from './builder-store-provider';
 import { RewriteProposalsDialog } from './rewrite-proposals-dialog';
 
-import type { AnalysisFocus } from '@/app/(dashboard)/resumes/analyze-resume-dialog';
+import type {
+  AnalysisFocus,
+  AnalysisRequest,
+  AnalysisView,
+} from '@/app/(dashboard)/resumes/analyze-resume-dialog';
 import type { ProposalView } from '@/lib/resume-proposals/client';
-import type { LucideIcon } from 'lucide-react';
+
+import type { RewriteRequest } from './rewrite-proposals-dialog';
+
+interface AssistantActions {
+  ready: boolean;
+  /** The check shown in place of the panel's home, or null. */
+  activeCheck: { focus: AnalysisFocus; run: number } | null;
+  startAnalysis: (focus: AnalysisFocus) => void;
+  closeCheck: () => void;
+  /** Opens Verified rewrites already aimed at what a check was given. */
+  startRewriteFor: (request: RewriteRequest) => void;
+}
+
+const AssistantContext = createContext<AssistantActions | null>(null);
+
+function useAssistant(): AssistantActions {
+  const actions = useContext(AssistantContext);
+  if (!actions) throw new Error('Assistant parts must be used inside AiResumeAssistant');
+  return actions;
+}
 
 interface AssistantAction {
   focus: AnalysisFocus;
-  label: string;
   description: string;
-  icon: LucideIcon;
 }
 
+/**
+ * Find missing keywords is left out on purpose: the job check already lists
+ * the posting's missing keywords, so it would ask for the same posting twice.
+ */
 const ACTIONS: AssistantAction[] = [
   {
     focus: 'general',
-    label: 'General Resume Evaluation',
-    description: 'A plain read of what this resume contains.',
-    icon: FileText,
+    description: 'What works, what does not, and what to fix first.',
   },
   {
     focus: 'jd',
-    label: 'Job Description Evaluation',
-    description: 'Score this resume against a posting you paste.',
-    icon: FileSearch,
+    description: 'Match score and missing keywords, then tailor to it.',
   },
   {
     focus: 'role',
-    label: 'Target Role Evaluation',
-    description: 'Check it against a role such as Technical Program Manager.',
-    icon: Target,
-  },
-  {
-    focus: 'keywords',
-    label: 'Missing Keywords',
-    description: 'Which keywords from a posting are missing or unlisted.',
-    icon: Tags,
+    description: 'Which parts of a role you show, then bring them out.',
   },
 ];
 
-export function AiResumeAssistant() {
+/** Holds the checks, Verified rewrites and the apply coordination; its parts can sit anywhere inside. */
+export function AiResumeAssistant({ children }: { children: ReactNode }) {
   const router = useRouter();
-  const [isExpanded, setIsExpanded] = useState(false);
-  const [activeFocus, setActiveFocus] = useState<AnalysisFocus>('general');
-  /** Non-null only while the dialog is open — nothing fetches before that. */
-  const [analyzingResume, setAnalyzingResume] = useState<{ id: string; title: string } | null>(
-    null
-  );
+  const [activeCheck, setActiveCheck] = useState<AssistantActions['activeCheck']>(null);
   /** Non-null only while the rewrite dialog is open. Nothing runs on open. */
   const [rewritingResume, setRewritingResume] = useState<{ id: string; title: string } | null>(
     null
   );
+  const [rewriteRequest, setRewriteRequest] = useState<RewriteRequest | null>(null);
 
   // The resume currently loaded in the Builder. Read from the store rather
   // than passed in, so switching resumes targets the new one automatically.
@@ -111,17 +127,26 @@ export function AiResumeAssistant() {
   const commitInlineChange = useBuilderStore((state) => state.commitInlineChange);
   const setApplyingProposal = useBuilderStore((state) => state.setApplyingProposal);
   const storeApi = useBuilderStore((state) => state);
+  const { resumeChanged } = useAiEditReview();
 
-  const startAnalysis = (focus: AnalysisFocus) => {
-    if (!resumeId) return;
-    setActiveFocus(focus);
-    setAnalyzingResume({ id: resumeId, title: resumeTitle || 'Untitled resume' });
-  };
+  const startAnalysis = useCallback(
+    (focus: AnalysisFocus) => {
+      if (!resumeId) return;
+      setActiveCheck((current) => ({ focus, run: (current?.run ?? 0) + 1 }));
+    },
+    [resumeId]
+  );
 
-  const startRewrite = () => {
-    if (!resumeId) return;
-    setRewritingResume({ id: resumeId, title: resumeTitle || 'Untitled resume' });
-  };
+  const closeCheck = useCallback(() => setActiveCheck(null), []);
+
+  const startRewriteFor = useCallback(
+    (request: RewriteRequest) => {
+      if (!resumeId) return;
+      setRewriteRequest(request);
+      setRewritingResume({ id: resumeId, title: resumeTitle || 'Untitled resume' });
+    },
+    [resumeId, resumeTitle]
+  );
 
   /**
    * Asked before every apply.
@@ -161,12 +186,17 @@ export function AiResumeAssistant() {
   const handleApplied = useCallback(
     (proposal: ProposalView) => {
       const patch = patchForAppliedProposal(storeApi.draftProfile, proposal);
-      if (patch) commitInlineChange(patch);
+      if (patch) {
+        commitInlineChange(patch);
+        // The section editors are hidden while the panel is open and keep
+        // their own copies of field values.
+        resumeChanged();
+      }
 
       notifyProfileUpdated();
       router.refresh();
     },
-    [storeApi, commitInlineChange, router]
+    [storeApi, commitInlineChange, resumeChanged, router]
   );
 
   const locateProposal = useCallback(
@@ -174,121 +204,24 @@ export function AiResumeAssistant() {
     [storeApi]
   );
 
+  const actions = useMemo(
+    () => ({
+      ready: Boolean(resumeId),
+      activeCheck,
+      startAnalysis,
+      closeCheck,
+      startRewriteFor,
+    }),
+    [resumeId, activeCheck, startAnalysis, closeCheck, startRewriteFor]
+  );
+
   return (
-    <section id="section-ai-assistant" className="group/section scroll-mt-16">
-      <div className="overflow-hidden rounded-xl bg-muted transition-colors duration-150">
-        <button
-          type="button"
-          onClick={() => setIsExpanded((open) => !open)}
-          className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors"
-          aria-expanded={isExpanded}
-        >
-          <Sparkles
-            className={cn(
-              'h-4 w-4 shrink-0 transition-colors duration-150',
-              isExpanded ? 'text-primary' : 'text-muted-foreground/70'
-            )}
-          />
-          <span
-            className={cn(
-              'flex-1 text-sm font-medium transition-colors duration-150',
-              isExpanded ? 'text-foreground' : 'text-foreground/90'
-            )}
-          >
-            AI Resume Assistant
-          </span>
-          <ChevronDown
-            className={cn(
-              'h-4 w-4 shrink-0 text-muted-foreground/50 transition-transform duration-200',
-              isExpanded && '-rotate-180 text-primary'
-            )}
-          />
-        </button>
-
-        <AnimatePresence initial={false}>
-          {isExpanded && (
-            <motion.div
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: 'auto', opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              transition={{ duration: 0.2, ease: 'easeInOut' }}
-              className="overflow-hidden"
-            >
-              <div className="rounded-b-xl bg-muted px-4 pb-5 pt-1">
-                <div className="space-y-2">
-                  {ACTIONS.map((action) => (
-                    <button
-                      key={action.focus}
-                      type="button"
-                      onClick={() => startAnalysis(action.focus)}
-                      disabled={!resumeId}
-                      className={cn(
-                        'flex w-full items-start gap-3 rounded-lg bg-background px-3 py-2.5 text-left',
-                        'transition-colors duration-150 hover:bg-background/70',
-                        'disabled:cursor-not-allowed disabled:opacity-50'
-                      )}
-                    >
-                      <action.icon className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-                      <span className="flex-1">
-                        <span className="block text-sm font-medium text-foreground">
-                          {action.label}
-                        </span>
-                        <span className="block text-xs text-muted-foreground">
-                          {action.description}
-                        </span>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-
-                {/* Separated from the four evaluations on purpose: this is
-                    the only action that can lead to the resume changing. */}
-                <div className="mt-3 border-t pt-3">
-                  <button
-                    type="button"
-                    onClick={startRewrite}
-                    disabled={!resumeId}
-                    className={cn(
-                      'flex w-full items-start gap-3 rounded-lg bg-background px-3 py-2.5 text-left',
-                      'transition-colors duration-150 hover:bg-background/70',
-                      'disabled:cursor-not-allowed disabled:opacity-50'
-                    )}
-                  >
-                    <Wand2 className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
-                    <span className="flex-1">
-                      <span className="block text-sm font-medium text-foreground">
-                        Generate AI Improvements
-                      </span>
-                      <span className="block text-xs text-muted-foreground">
-                        Suggested rewrites you review one by one. Nothing changes until you apply
-                        one.
-                      </span>
-                    </span>
-                  </button>
-                </div>
-
-                <p className="mt-3 text-xs text-muted-foreground">
-                  The four evaluations are read-only. Improvements are suggestions you approve and
-                  apply yourself. Both read the last saved version, so save your edits first to have
-                  them included.
-                </p>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-
-      {/* Mounted with a resume only after a deliberate click. */}
-      <AnalyzeResumeDialog
-        resume={analyzingResume}
-        initialMode={activeFocus}
-        onOpenChange={(open) => {
-          if (!open) setAnalyzingResume(null);
-        }}
-      />
+    <AssistantContext.Provider value={actions}>
+      {children}
 
       <RewriteProposalsDialog
         resume={rewritingResume}
+        initialRequest={rewriteRequest}
         onOpenChange={(open) => {
           if (!open) setRewritingResume(null);
         }}
@@ -300,6 +233,211 @@ export function AiResumeAssistant() {
         onApplied={handleApplied}
         describeLocation={locateProposal}
       />
+    </AssistantContext.Provider>
+  );
+}
+
+/** What the panel needs from the checks: whether one is open, and a way to open one. */
+export function useAssistantChecks(): {
+  checkOpen: boolean;
+  openCheck: (focus: AnalysisFocus) => void;
+} {
+  const { activeCheck, startAnalysis } = useAssistant();
+  return { checkOpen: activeCheck !== null, openCheck: startAnalysis };
+}
+
+/**
+ * The open check, in place. Ends with a way to act on the result: quick
+ * suggestions through the panel's Improve flow, or Verified rewrites aimed at
+ * the same posting or role.
+ */
+export function AssistantCheckView({ onImprove }: { onImprove: (brief: ResumeEditBrief) => void }) {
+  const { activeCheck, closeCheck, startRewriteFor } = useAssistant();
+  const resumeId = useBuilderStore((state) => state.draftProfile.id);
+  const resumeTitle = useBuilderStore((state) => state.draftProfile.resumeTitle);
+  const resume = useMemo(
+    () => (resumeId ? { id: resumeId, title: resumeTitle || 'Untitled resume' } : null),
+    [resumeId, resumeTitle]
+  );
+
+  if (!activeCheck || !resume) return null;
+  return (
+    <ResumeAnalysisView
+      key={activeCheck.run}
+      resume={resume}
+      focus={activeCheck.focus}
+      onBack={closeCheck}
+      renderNext={(result, request) => {
+        const followUp = followUpForCheck(request, result);
+        if (!followUp) return null;
+        return (
+          <FollowUpCard
+            followUp={followUp}
+            onStart={() => {
+              closeCheck();
+              onImprove(followUp.brief);
+            }}
+            onVerify={() => startRewriteFor(followUp.rewrite)}
+          />
+        );
+      }}
+    />
+  );
+}
+
+function FollowUpCard({
+  followUp,
+  onStart,
+  onVerify,
+}: {
+  followUp: CheckFollowUp;
+  onStart: () => void;
+  onVerify: () => void;
+}) {
+  return (
+    <div className="space-y-3 rounded-xl border border-primary/25 bg-primary/[0.04] p-4">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+        <span
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"
+          aria-hidden
+        >
+          <Sparkles className="h-4 w-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium text-foreground">{followUp.title}</p>
+          <p className="text-xs text-muted-foreground">{followUp.description}</p>
+        </div>
+        <Button type="button" size="sm" onClick={onStart}>
+          {followUp.action}
+        </Button>
+      </div>
+      <button
+        type="button"
+        onClick={onVerify}
+        className="flex w-full items-center gap-2 border-t border-primary/15 pt-3 text-left text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+      >
+        <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />
+        <span className="flex-1">
+          Want every claim double-checked?{' '}
+          <span className="font-medium text-foreground">Draft verified rewrites instead</span> · a
+          few minutes
+        </span>
+        <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
+      </button>
+    </div>
+  );
+}
+
+/** The checks, as one list. Each opens in place and ends with a way to fix what it found. */
+export function AssistantChecks() {
+  const { ready, startAnalysis } = useAssistant();
+  return (
+    <section aria-labelledby="assistant-checks" className="space-y-3">
+      <h3 id="assistant-checks" className="text-eyebrow">
+        Check and fix
+      </h3>
+      <ul className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border/80">
+        {ACTIONS.map((action) => {
+          const copy = ANALYSIS_FOCUS_COPY[action.focus];
+          const Icon = copy.icon;
+          return (
+            <li key={action.focus}>
+              <button
+                type="button"
+                onClick={() => startAnalysis(action.focus)}
+                disabled={!ready}
+                className={cn(
+                  'group flex w-full items-center gap-3 bg-background px-3.5 py-3 text-left transition-colors',
+                  'hover:bg-muted/40 disabled:opacity-50',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40'
+                )}
+              >
+                <span
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"
+                  aria-hidden
+                >
+                  <Icon className="h-4 w-4" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-medium text-foreground">{copy.label}</span>
+                  <span className="block text-xs text-muted-foreground">{action.description}</span>
+                </span>
+                <ChevronRight
+                  className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5"
+                  aria-hidden
+                />
+              </button>
+            </li>
+          );
+        })}
+      </ul>
     </section>
   );
+}
+
+/** A ready-to-send Improve request that acts on what a check found. */
+export interface CheckFollowUp {
+  title: string;
+  description: string;
+  action: string;
+  brief: ResumeEditBrief;
+  /** The same aim, for Verified rewrites. */
+  rewrite: RewriteRequest;
+}
+
+/**
+ * Turn a finished check into the request that acts on it, so the user never
+ * pastes the same posting twice. Null when there is nothing to act on.
+ */
+export function followUpForCheck(
+  request: AnalysisRequest,
+  result: AnalysisView
+): CheckFollowUp | null {
+  const base: ResumeEditBrief = {
+    jobDescription: null,
+    instructions: null,
+    presets: [],
+    scope: { kind: 'all' },
+  };
+
+  if (request.focus === 'jd' || request.focus === 'keywords') {
+    const posting = request.jobDescription.trim();
+    if (posting.length < RESUME_EDIT_LIMITS.jobMinChars) return null;
+    return {
+      title: 'Tailor your resume to this posting',
+      description: 'Suggestions appear in your resume, using the posting you pasted.',
+      action: 'Tailor with AI',
+      brief: {
+        ...base,
+        jobDescription: posting.slice(0, RESUME_EDIT_LIMITS.jobMaxChars),
+        instructions:
+          request.focus === 'keywords'
+            ? "Work in the posting's missing keywords where my resume already supports them."
+            : null,
+      },
+      rewrite: { mode: 'jd', jobDescription: posting },
+    };
+  }
+
+  if (request.focus === 'role') {
+    const role = result.roleCoverage?.roleLabel;
+    if (!role) return null;
+    return {
+      title: `Bring out your ${role} experience`,
+      description: 'Suggestions appear in your resume. Keep only what you like.',
+      action: 'Improve with AI',
+      brief: { ...base, instructions: `Bring out experience relevant to a ${role} role.` },
+      rewrite: { mode: 'role', targetRole: request.targetRole },
+    };
+  }
+
+  const fewNumbers =
+    result.metricCoveragePercent !== undefined && result.metricCoveragePercent < 50;
+  return {
+    title: fewNumbers ? 'Add numbers to your bullets' : 'Fix what this review found',
+    description: 'Suggestions appear in your resume. Keep only what you like.',
+    action: 'Improve with AI',
+    brief: { ...base, presets: fewNumbers ? ['quantify'] : ['verbs', 'outcomes'] },
+    rewrite: { mode: 'general' },
+  };
 }

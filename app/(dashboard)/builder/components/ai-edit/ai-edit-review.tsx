@@ -57,6 +57,8 @@ export interface AiEditReview {
   keep: (ids: string[]) => Promise<void>;
   undo: (ids: string[] | null) => Promise<void>;
   setError: (message: string | null) => void;
+  /** The resume changed through another AI path; editors reload what they show. */
+  resumeChanged: () => void;
 }
 
 interface FocusState {
@@ -298,6 +300,7 @@ export function AiEditReviewProvider({
       keep,
       undo,
       setError,
+      resumeChanged: onResumeChanged,
     }),
     [
       active,
@@ -307,6 +310,7 @@ export function AiEditReviewProvider({
       error,
       keep,
       notice,
+      onResumeChanged,
       openSession,
       pending,
       recent,

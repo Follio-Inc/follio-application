@@ -29,18 +29,20 @@
 
 import {
   AlertCircle,
-  ArrowRight,
   Check,
-  Clock,
+  ChevronDown,
+  ChevronRight,
+  CircleCheck,
   History,
+  Info,
   Loader2,
-  RefreshCw,
-  Sparkles,
+  Plus,
+  ShieldAlert,
+  ShieldCheck,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -78,6 +80,7 @@ import {
   type ProposalView,
   type RewriteMode,
 } from '@/lib/resume-proposals/client';
+import { diffSide, diffWords, isRewrite, type DiffPart } from '@/lib/resume-edit/word-diff';
 import { MIN_JD_CHARS } from '@/lib/resume-lens/validate-jd';
 import { ROLE_PROFILE_OPTIONS } from '@/lib/role-profiles/profiles';
 import { cn } from '@/lib/utils';
@@ -88,9 +91,18 @@ import type { ApplyGate } from '../lib/apply-proposal-sync';
 // PROPS
 // ============================================================================
 
+/** What to aim the rewrites at when the dialog opens. Nothing is generated until the user asks. */
+export interface RewriteRequest {
+  mode: RewriteMode;
+  jobDescription?: string;
+  targetRole?: string;
+}
+
 export interface RewriteProposalsDialogProps {
   /** The resume to work on, or null while the dialog is closed. */
   resume: { id: string; title: string } | null;
+  /** Prefills the aim, e.g. the posting a check was just given. */
+  initialRequest?: RewriteRequest | null;
   onOpenChange: (open: boolean) => void;
   /**
    * Asked before every apply so the Builder can refuse while a save is in
@@ -114,11 +126,36 @@ export interface RewriteProposalsDialogProps {
   describeLocation?: (proposal: ProposalView) => string;
 }
 
-const MODE_TABS: Array<[RewriteMode, string]> = [
-  ['general', 'General'],
-  ['jd', 'Job description'],
-  ['role', 'Target role'],
+const MODE_OPTIONS: Array<[RewriteMode, string]> = [
+  ['general', 'General polish'],
+  ['jd', 'A job posting'],
+  ['role', 'A target role'],
 ];
+
+const MODE_LABEL: Record<string, string> = {
+  general: 'General polish',
+  jd: 'For a job posting',
+  role: 'For a target role',
+};
+
+const BATCH_STATUS_LABEL: Record<string, string | null> = {
+  COMPLETE: null,
+  INCOMPLETE: 'Partly finished',
+  UNVERIFIED: 'Not verified',
+  FAILED: 'Failed',
+};
+
+const HOW_IT_WORKS = [
+  { title: 'Draft', body: 'AI rewrites lines using only facts already on your resume.' },
+  { title: 'Verify', body: 'A second check holds back anything your resume does not support.' },
+  { title: 'You decide', body: 'Approve a suggestion, then apply it. One line at a time.' },
+] as const;
+
+const GENERATING_STEPS = [
+  { label: 'Reading your resume', startsAt: 0 },
+  { label: 'Drafting rewrites', startsAt: 6 },
+  { label: 'Verifying every claim against your resume', startsAt: 30 },
+] as const;
 
 type Pane = 'generate' | 'review' | 'history';
 
@@ -128,10 +165,10 @@ type Pane = 'generate' | 'review' | 'history';
 
 const TONE_CLASS: Record<string, string> = {
   pending: 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
-  approved: 'bg-sky-500/10 text-sky-700 dark:text-sky-400',
+  approved: 'bg-primary/10 text-primary',
   applied: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
   rejected: 'bg-muted text-muted-foreground',
-  blocked: 'bg-destructive/10 text-destructive',
+  blocked: 'bg-rose-500/10 text-rose-700 dark:text-rose-400',
 };
 
 function StatusChip({ proposal }: { proposal: ProposalView }) {
@@ -139,7 +176,7 @@ function StatusChip({ proposal }: { proposal: ProposalView }) {
   return (
     <span
       className={cn(
-        'rounded-full px-2 py-0.5 text-xs font-medium',
+        'shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium',
         TONE_CLASS[badge.tone] ?? TONE_CLASS.pending
       )}
     >
@@ -148,11 +185,123 @@ function StatusChip({ proposal }: { proposal: ProposalView }) {
   );
 }
 
-function ErrorNote({ message }: { message: string }) {
+/** The non-zero counts of a batch, in review order, as short phrases. */
+function countPhrases(counts: BatchView['counts']): Array<{ text: string; tone: string }> {
+  return [
+    { value: counts.pendingReview, text: 'to review', tone: 'pending' },
+    { value: counts.approved, text: 'approved', tone: 'approved' },
+    { value: counts.applied, text: 'applied', tone: 'applied' },
+    { value: counts.rejected, text: 'rejected', tone: 'rejected' },
+    { value: counts.stale, text: 'out of date', tone: 'blocked' },
+    { value: counts.unavailable, text: 'held back', tone: 'rejected' },
+  ]
+    .filter((entry) => entry.value > 0)
+    .map((entry) => ({ text: `${entry.value} ${entry.text}`, tone: entry.tone }));
+}
+
+function plural(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? '' : 's'}`;
+}
+
+function ErrorNote({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
-    <div className="flex items-start gap-2 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">
-      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-      <span>{message}</span>
+    <div
+      role="alert"
+      className="flex items-start gap-3 rounded-xl border border-destructive/30 bg-destructive/5 px-3.5 py-3 text-sm"
+    >
+      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden />
+      <div className="min-w-0 flex-1 space-y-2">
+        <p className="text-destructive">{message}</p>
+        {onRetry && (
+          <Button size="sm" variant="outline" onClick={onRetry}>
+            Try again
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Before or after, with the words that change marked when the edit is small enough to read. */
+function DiffLine({ parts, fallback }: { parts: DiffPart[] | null; fallback: string }) {
+  if (!parts) return <>{fallback}</>;
+  return (
+    <>
+      {parts.map((part, index) =>
+        part.kind === 'removed' ? (
+          <del
+            key={index}
+            className="rounded-sm bg-rose-500/10 text-rose-800/80 line-through decoration-rose-500/50 [box-decoration-break:clone] dark:text-rose-200/80"
+          >
+            {part.text}
+          </del>
+        ) : part.kind === 'added' ? (
+          <ins
+            key={index}
+            className="rounded-sm bg-emerald-500/15 text-emerald-950 no-underline [box-decoration-break:clone] dark:text-emerald-50"
+          >
+            {part.text}
+          </ins>
+        ) : (
+          <span key={index}>{part.text}</span>
+        )
+      )}
+    </>
+  );
+}
+
+function GeneratingView({ onCancel }: { onCancel: () => void }) {
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setElapsed((seconds) => seconds + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const minutes = Math.floor(elapsed / 60);
+  const seconds = String(elapsed % 60).padStart(2, '0');
+
+  return (
+    <div className="space-y-5 rounded-xl border border-border/70 bg-muted/30 p-5" aria-busy>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-foreground">Drafting your rewrites</p>
+          <p className="text-xs text-muted-foreground">
+            This can take a few minutes. Keep this window open.
+          </p>
+        </div>
+        <Button size="sm" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+      <ol className="space-y-2.5">
+        {GENERATING_STEPS.map((step, index) => {
+          const next = GENERATING_STEPS[index + 1];
+          const done = next !== undefined && elapsed >= next.startsAt;
+          const active = !done && elapsed >= step.startsAt;
+          return (
+            <li
+              key={step.label}
+              className={cn(
+                'flex items-center gap-2.5 text-sm transition-colors',
+                done || active ? 'text-foreground' : 'text-muted-foreground/60'
+              )}
+            >
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center" aria-hidden>
+                {done ? (
+                  <CircleCheck className="h-4 w-4 text-emerald-600" />
+                ) : active ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                ) : (
+                  <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/40" />
+                )}
+              </span>
+              {step.label}
+            </li>
+          );
+        })}
+      </ol>
+      <p className="text-xs tabular-nums text-muted-foreground" role="status" aria-live="off">
+        {minutes}:{seconds} elapsed
+      </p>
     </div>
   );
 }
@@ -175,123 +324,136 @@ function ProposalCard({
 }) {
   const verification = verificationSummary(proposal);
   const blocked = applyBlockedReason(proposal);
+  const isStale = proposal.stale || proposal.state === 'STALE';
+  const settled = proposal.state === 'APPLIED' || proposal.state === 'REJECTED';
+  const checksPassed = proposal.verificationStatus === 'APPROVED';
+
+  const diff = useMemo(() => {
+    const parts = diffWords(proposal.originalText, proposal.proposedText);
+    if (isRewrite(parts)) return null;
+    return { before: diffSide(parts, 'before'), after: diffSide(parts, 'after') };
+  }, [proposal.originalText, proposal.proposedText]);
 
   return (
-    <div className="rounded-xl border bg-background p-4">
-      <div className="mb-3 flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="truncate text-sm font-medium text-foreground">{location}</p>
-          <p className="text-xs text-muted-foreground">{proposal.targetRef}</p>
-        </div>
+    <article
+      className={cn(
+        'overflow-hidden rounded-xl border bg-background transition-colors',
+        proposal.state === 'APPROVED' ? 'border-primary/40' : 'border-border/70',
+        settled && 'opacity-75'
+      )}
+    >
+      <header className="flex items-center justify-between gap-3 px-4 pt-3.5">
+        <p className="min-w-0 truncate text-xs font-medium text-muted-foreground">{location}</p>
         <StatusChip proposal={proposal} />
+      </header>
+
+      <div className="space-y-2.5 px-4 py-3">
+        <p className="border-l-2 border-border pl-3 text-sm leading-relaxed text-muted-foreground">
+          <span className="sr-only">Your resume says: </span>
+          <DiffLine parts={diff?.before ?? null} fallback={proposal.originalText} />
+        </p>
+        <p className="border-l-2 border-primary/50 pl-3 text-[15px] leading-relaxed text-foreground">
+          <span className="sr-only">Suggested: </span>
+          <DiffLine parts={diff?.after ?? null} fallback={proposal.proposedText} />
+        </p>
       </div>
 
-      <div className="space-y-2 text-sm">
-        <div>
-          <p className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-            Your resume says
-          </p>
-          <p className="rounded-lg bg-muted px-3 py-2 text-foreground/80">
-            {proposal.originalText}
-          </p>
-        </div>
-        <div className="flex justify-center">
-          <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
-        </div>
-        <div>
-          <p className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-            Suggested
-          </p>
-          <p className="rounded-lg bg-primary/5 px-3 py-2 text-foreground">
-            {proposal.proposedText}
-          </p>
-        </div>
-      </div>
+      <div className="space-y-2 px-4 pb-3.5">
+        {proposal.explanation && (
+          <p className="text-xs leading-relaxed text-muted-foreground">{proposal.explanation}</p>
+        )}
 
-      {proposal.explanation && (
-        <p className="mt-3 text-xs text-muted-foreground">{proposal.explanation}</p>
-      )}
+        {proposal.keywordsAddressed.length > 0 && (
+          <p className="text-xs text-muted-foreground">
+            <span className="text-foreground/80">Brings in: </span>
+            {proposal.keywordsAddressed.join(', ')}
+          </p>
+        )}
 
-      {proposal.keywordsAddressed.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-1.5">
-          {proposal.keywordsAddressed.map((keyword) => (
-            <Badge key={keyword} variant="secondary">
-              {keyword}
-            </Badge>
-          ))}
+        {/* Verification is reported as its own fact, never as permission. */}
+        <div className="flex items-start gap-2 text-xs">
+          {checksPassed ? (
+            <ShieldCheck
+              className="mt-px h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+              aria-hidden
+            />
+          ) : (
+            <ShieldAlert
+              className="mt-px h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+              aria-hidden
+            />
+          )}
+          <p className="min-w-0 text-muted-foreground">
+            <span className="font-medium text-foreground">{verification.label}.</span>{' '}
+            {verification.detail}
+          </p>
         </div>
-      )}
 
-      {/* Verification is reported as its own fact, never as permission. */}
-      <div className="mt-3 rounded-lg border border-dashed p-3">
-        <p className="text-xs font-medium text-foreground">{verification.label}</p>
-        <p className="mt-0.5 text-xs text-muted-foreground">{verification.detail}</p>
         {proposal.uncertainties.length > 0 && (
-          <ul className="mt-2 list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
+          <ul className="list-disc space-y-0.5 pl-9 text-xs text-muted-foreground">
             {proposal.uncertainties.map((item) => (
               <li key={item}>{item}</li>
             ))}
           </ul>
         )}
+
+        {isStale && (
+          <div className="flex items-start gap-2 rounded-lg bg-rose-500/5 px-3 py-2 text-xs text-rose-800 dark:text-rose-300">
+            <AlertCircle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden />
+            <span>
+              {proposal.staleDetail ??
+                proposal.stateReason ??
+                'Your resume changed after this suggestion was written.'}{' '}
+              Your current text is kept — generate fresh suggestions to rewrite it.
+            </span>
+          </div>
+        )}
+
+        {note && <ErrorNote message={note} />}
       </div>
 
-      {(proposal.stale || proposal.state === 'STALE') && (
-        <div className="mt-3 flex items-start gap-2 rounded-lg bg-destructive/10 p-3 text-xs text-destructive">
-          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span>
-            {proposal.staleDetail ??
-              proposal.stateReason ??
-              'Your resume changed after this suggestion was written.'}{' '}
-            Your current text is kept — generate fresh suggestions to rewrite it.
-          </span>
-        </div>
-      )}
-
-      {note && <div className="mt-3">{<ErrorNote message={note} />}</div>}
-
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        {canApprove(proposal) && (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={() => onDecision(proposal, 'approve')}
-          >
-            <Check className="mr-1.5 h-3.5 w-3.5" />
-            Approve
-          </Button>
-        )}
-        {canReject(proposal) && (
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={busy}
-            onClick={() => onDecision(proposal, 'reject')}
-          >
-            <X className="mr-1.5 h-3.5 w-3.5" />
-            Reject
-          </Button>
-        )}
-        {canApply(proposal) ? (
-          <Button size="sm" disabled={busy} onClick={() => onApply(proposal)}>
-            {busy ? (
-              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+      {(canApprove(proposal) || canReject(proposal) || canApply(proposal)) && (
+        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 bg-muted/30 px-4 py-2.5">
+          <p className="min-w-0 flex-1 text-xs text-muted-foreground">
+            {canApply(proposal)
+              ? 'Approved. Apply writes this line to your resume.'
+              : canApprove(proposal)
+                ? 'Approve first, then apply. Nothing changes until you apply.'
+                : blocked}
+          </p>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {canReject(proposal) && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => onDecision(proposal, 'reject')}
+              >
+                <X className="mr-1 h-3.5 w-3.5" aria-hidden />
+                Reject
+              </Button>
             )}
-            Apply to resume
-          </Button>
-        ) : (
-          blocked && <span className="text-xs text-muted-foreground">{blocked}</span>
-        )}
-      </div>
-
-      {canApprove(proposal) && (
-        <p className="mt-2 text-xs text-muted-foreground">
-          Approving records your decision. Nothing changes on your resume until you press Apply.
-        </p>
+            {canApprove(proposal) && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => onDecision(proposal, 'approve')}
+              >
+                <Check className="mr-1 h-3.5 w-3.5" aria-hidden />
+                Approve
+              </Button>
+            )}
+            {canApply(proposal) && (
+              <Button size="sm" disabled={busy} onClick={() => onApply(proposal)}>
+                {busy && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden />}
+                Apply to resume
+              </Button>
+            )}
+          </div>
+        </footer>
       )}
-    </div>
+    </article>
   );
 }
 
@@ -301,6 +463,7 @@ function ProposalCard({
 
 export function RewriteProposalsDialog({
   resume,
+  initialRequest = null,
   onOpenChange,
   onBeforeApply,
   onApplyingChange,
@@ -361,6 +524,14 @@ export function RewriteProposalsDialog({
     setBusyProposalId(null);
     setIsGenerating(false);
   }, [resumeId]);
+
+  // Opening with an aim fills the form only; generating stays a separate press.
+  useEffect(() => {
+    if (!resumeId) return;
+    setMode(initialRequest?.mode ?? 'general');
+    setJobDescription(initialRequest?.jobDescription ?? '');
+    if (initialRequest?.targetRole) setTargetRole(initialRequest.targetRole);
+  }, [resumeId, initialRequest]);
 
   const adoptBatch = useCallback((next: { batch: BatchView; proposals: ProposalView[] }) => {
     setBatch(next.batch);
@@ -436,6 +607,17 @@ export function RewriteProposalsDialog({
     },
     [resumeId, isGenerating, mode, jobDescription, targetRole, adoptBatch]
   );
+
+  /**
+   * Stops waiting for a draft. The aborted request also stops the run on the
+   * server; a batch it had already stored still shows up in History.
+   */
+  const cancelGenerate = useCallback(() => {
+    requestSeq.current += 1;
+    inFlight.current?.abort();
+    inFlight.current = null;
+    setIsGenerating(false);
+  }, []);
 
   // ── History (no model call) ───────────────────────────────────────────────
 
@@ -655,6 +837,30 @@ export function RewriteProposalsDialog({
   const jdTooShort = mode === 'jd' && jobDescription.trim().length < MIN_JD_CHARS;
   const canSubmit = !isGenerating && !jdTooShort && !(mode === 'role' && !targetRole);
 
+  const actionable = proposals.filter((proposal) => proposal.state !== 'UNAVAILABLE');
+  const heldBack = proposals.filter((proposal) => proposal.state === 'UNAVAILABLE');
+  const jdLength = jobDescription.trim().length;
+
+  const renderCard = (proposal: ProposalView) => (
+    <ProposalCard
+      key={proposal.id}
+      proposal={proposal}
+      location={describeLocation?.(proposal) ?? proposalLocation(proposal)}
+      busy={busyProposalId === proposal.id}
+      note={proposalNotes[proposal.id] ?? null}
+      onDecision={decide}
+      onApply={apply}
+    />
+  );
+
+  const formatWhen = (iso: string) =>
+    new Date(iso).toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+
   return (
     <Dialog open={Boolean(resume)} onOpenChange={onOpenChange}>
       {/*
@@ -675,15 +881,21 @@ export function RewriteProposalsDialog({
         close button DialogContent renders at `right-4 top-4`.
       */}
       <DialogContent className="flex max-h-[90dvh] max-w-2xl flex-col gap-0 overflow-hidden p-0">
-        <DialogHeader className="shrink-0 border-b px-6 py-4 pr-12">
-          <DialogTitle className="flex items-center gap-2 text-base">
-            <Sparkles className="h-4 w-4 text-primary" />
-            Generate AI Improvements
-          </DialogTitle>
-          <DialogDescription>
-            {resume?.title ?? 'This resume'} — suggestions are reviewed by you before anything is
-            written.
-          </DialogDescription>
+        <DialogHeader className="shrink-0 border-b px-6 pb-4 pr-12 pt-5 text-left">
+          <div className="flex items-start gap-3">
+            <span
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground/70"
+              aria-hidden
+            >
+              <ShieldCheck className="h-4 w-4" />
+            </span>
+            <div className="min-w-0 space-y-0.5">
+              <DialogTitle className="text-base">Verified rewrites</DialogTitle>
+              <DialogDescription className="truncate text-xs">
+                {resume?.title ?? 'This resume'} · Nothing changes until you apply a suggestion
+              </DialogDescription>
+            </div>
+          </div>
         </DialogHeader>
 
         {/*
@@ -696,188 +908,286 @@ export function RewriteProposalsDialog({
         */}
         <div
           data-testid="rewrite-proposals-scroll"
-          className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-6 py-5"
+          className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-6 py-5"
         >
-          {error && <ErrorNote message={error} />}
-
-          {pane === 'generate' && (
-            <div className="space-y-4">
-              <Tabs value={mode} onValueChange={(value) => setMode(value as RewriteMode)}>
-                <TabsList className="w-full">
-                  {MODE_TABS.map(([value, label]) => (
-                    <TabsTrigger key={value} value={value} className="flex-1">
-                      {label}
-                    </TabsTrigger>
-                  ))}
-                </TabsList>
-              </Tabs>
-
-              {mode === 'jd' && (
-                <div>
-                  <Textarea
-                    value={jobDescription}
-                    onChange={(event) => setJobDescription(event.target.value)}
-                    placeholder="Paste the job description here…"
-                    rows={7}
-                  />
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {jobDescription.trim().length < MIN_JD_CHARS
-                      ? `At least ${MIN_JD_CHARS} characters.`
-                      : 'Keywords are only surfaced where your resume already supports them.'}
-                  </p>
-                </div>
-              )}
-
-              {mode === 'role' && (
-                <Select value={targetRole} onValueChange={setTargetRole}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Choose a role" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {ROLE_PROFILE_OPTIONS.map((option) => (
-                      <SelectItem key={option.id} value={option.id}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
-
-              <div className="flex flex-wrap items-center gap-2">
-                <Button onClick={() => generate(false)} disabled={!canSubmit}>
-                  {isGenerating ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Writing suggestions…
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="mr-2 h-4 w-4" />
-                      Generate improvements
-                    </>
-                  )}
-                </Button>
-                <Button variant="ghost" onClick={loadHistory} disabled={isGenerating}>
-                  <History className="mr-2 h-4 w-4" />
-                  Previous suggestions
-                </Button>
-              </div>
-
-              <p className="text-xs text-muted-foreground">
-                This reads your last saved resume and writes nothing. You review each suggestion and
-                decide what to keep.
-              </p>
-            </div>
+          {error && (
+            <ErrorNote
+              message={error}
+              onRetry={pane === 'generate' && !isGenerating ? () => generate(true) : undefined}
+            />
           )}
+
+          {pane === 'generate' &&
+            (isGenerating ? (
+              <GeneratingView onCancel={cancelGenerate} />
+            ) : (
+              <div className="space-y-6">
+                <div className="space-y-3">
+                  <p className="text-sm font-medium text-foreground">
+                    What should the rewrites aim for?
+                  </p>
+                  <Tabs value={mode} onValueChange={(value) => setMode(value as RewriteMode)}>
+                    <TabsList className="grid h-auto w-full grid-cols-3 rounded-xl p-1">
+                      {MODE_OPTIONS.map(([value, label]) => (
+                        <TabsTrigger
+                          key={value}
+                          value={value}
+                          className="rounded-lg px-2 py-1.5 text-xs sm:text-[13px]"
+                        >
+                          {label}
+                        </TabsTrigger>
+                      ))}
+                    </TabsList>
+                  </Tabs>
+
+                  {mode === 'general' && (
+                    <p className="text-xs text-muted-foreground">
+                      Clearer, stronger wording across your resume, with no new claims.
+                    </p>
+                  )}
+
+                  {mode === 'jd' && (
+                    <div className="space-y-1.5">
+                      <label htmlFor="rewrite-job-description" className="sr-only">
+                        Job posting
+                      </label>
+                      <Textarea
+                        id="rewrite-job-description"
+                        value={jobDescription}
+                        onChange={(event) => setJobDescription(event.target.value)}
+                        placeholder="Paste the text of the job posting (not a link)…"
+                        className="min-h-[140px] resize-y text-sm"
+                      />
+                      <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+                        <span>
+                          Keywords are only worked in where your resume already backs them.
+                        </span>
+                        <span
+                          className={cn(
+                            'shrink-0 tabular-nums',
+                            jdLength > 0 && jdTooShort && 'text-amber-700 dark:text-amber-400'
+                          )}
+                        >
+                          {jdTooShort
+                            ? `${jdLength} / ${MIN_JD_CHARS} min`
+                            : `${jdLength} characters`}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {mode === 'role' && (
+                    <div className="space-y-1.5">
+                      <Select value={targetRole} onValueChange={setTargetRole}>
+                        <SelectTrigger aria-label="Target role">
+                          <SelectValue placeholder="Choose a role" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {ROLE_PROFILE_OPTIONS.map((option) => (
+                            <SelectItem key={option.id} value={option.id}>
+                              {option.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <p className="text-xs text-muted-foreground">
+                        Rewrites lean on the language of this role, using only what your resume
+                        already shows.
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                <ol className="grid gap-2 sm:grid-cols-3">
+                  {HOW_IT_WORKS.map((step, index) => (
+                    <li key={step.title} className="rounded-xl border border-border/70 px-3.5 py-3">
+                      <p className="flex items-center gap-2 text-sm font-medium text-foreground">
+                        <span
+                          className="flex h-5 w-5 items-center justify-center rounded-full bg-muted text-[11px] font-semibold tabular-nums text-muted-foreground"
+                          aria-hidden
+                        >
+                          {index + 1}
+                        </span>
+                        {step.title}
+                      </p>
+                      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                        {step.body}
+                      </p>
+                    </li>
+                  ))}
+                </ol>
+
+                <p className="text-xs text-muted-foreground">
+                  Reads your last saved resume. Save your edits first to include them.
+                </p>
+              </div>
+            ))}
 
           {pane === 'history' && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <p className="text-sm font-medium">Previous suggestions</p>
-                <Button size="sm" variant="ghost" onClick={() => setPane('generate')}>
-                  Back
-                </Button>
-              </div>
+              <h3 className="text-sm font-semibold text-foreground">Previous rewrites</h3>
               {isLoadingHistory && (
-                <p className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading…
-                </p>
+                <div className="space-y-2" aria-busy>
+                  {[0, 1, 2].map((row) => (
+                    <div key={row} className="h-14 animate-pulse rounded-xl bg-muted/60" />
+                  ))}
+                </div>
               )}
               {!isLoadingHistory && history?.length === 0 && (
-                <p className="text-sm text-muted-foreground">
-                  You have not generated any suggestions for this resume yet.
-                </p>
-              )}
-              {history?.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => openBatch(item.id)}
-                  className="w-full rounded-lg border bg-background p-3 text-left transition-colors hover:bg-muted"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium capitalize">{item.mode} rewrite</span>
-                    <span className="flex items-center gap-1 text-xs text-muted-foreground">
-                      <Clock className="h-3 w-3" />
-                      {new Date(item.createdAt).toLocaleDateString()}
-                    </span>
-                  </div>
+                <div className="rounded-xl border border-dashed px-4 py-8 text-center">
+                  <p className="text-sm font-medium text-foreground">No rewrites yet</p>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {item.counts.total} suggestion{item.counts.total === 1 ? '' : 's'} ·{' '}
-                    {item.counts.pendingReview} to review · {item.counts.approved} approved ·{' '}
-                    {item.counts.applied} applied · {item.counts.rejected} rejected ·{' '}
-                    {item.counts.unavailable} unavailable · {item.counts.stale} out of date
+                    Drafts you generate for this resume are kept here, so you can come back to them
+                    without another AI run.
                   </p>
-                  <p className="mt-0.5 text-xs text-muted-foreground">Status: {item.status}</p>
-                </button>
-              ))}
+                </div>
+              )}
+              {!isLoadingHistory && history && history.length > 0 && (
+                <ul className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border/70">
+                  {history.map((item) => {
+                    const statusLabel = BATCH_STATUS_LABEL[item.status] ?? null;
+                    const phrases = countPhrases(item.counts).filter(
+                      (phrase) => phrase.tone !== 'pending'
+                    );
+                    return (
+                      <li key={item.id}>
+                        <button
+                          type="button"
+                          onClick={() => openBatch(item.id)}
+                          className="group flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-medium text-foreground">
+                              {MODE_LABEL[item.mode] ?? item.mode}
+                            </p>
+                            <p className="truncate text-xs text-muted-foreground">
+                              {[
+                                formatWhen(item.createdAt),
+                                plural(item.counts.total, 'suggestion'),
+                                ...phrases.map((phrase) => phrase.text),
+                              ].join(' · ')}
+                            </p>
+                          </div>
+                          {statusLabel && (
+                            <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                              {statusLabel}
+                            </span>
+                          )}
+                          {item.counts.pendingReview > 0 && (
+                            <span className="shrink-0 rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                              {item.counts.pendingReview} to review
+                            </span>
+                          )}
+                          <ChevronRight
+                            className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5"
+                            aria-hidden
+                          />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </div>
           )}
 
           {pane === 'review' && batch && (
-            <div className="space-y-4">
-              <div className="rounded-lg bg-muted p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-sm font-medium">
-                    {batch.counts.total} suggestion{batch.counts.total === 1 ? '' : 's'}
+            <div className="space-y-5">
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                  <h3 className="text-section-title">{plural(batch.counts.total, 'suggestion')}</h3>
+                  <p className="text-xs text-muted-foreground">
+                    {MODE_LABEL[batch.mode] ?? batch.mode} · {formatWhen(batch.createdAt)}
                   </p>
-                  <div className="flex gap-2">
-                    <Button size="sm" variant="ghost" onClick={loadHistory}>
-                      <History className="mr-1.5 h-3.5 w-3.5" />
-                      History
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => setPane('generate')}>
-                      <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
-                      New
-                    </Button>
-                  </div>
                 </div>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {batch.counts.pendingReview} to review · {batch.counts.approved} approved ·{' '}
-                  {batch.counts.applied} applied · {batch.counts.rejected} rejected ·{' '}
-                  {batch.counts.unavailable} unavailable · {batch.counts.stale} out of date
-                </p>
+                {batch.counts.total > 0 && (
+                  <ul className="flex flex-wrap gap-1.5" aria-label="Where these stand">
+                    {countPhrases(batch.counts).map((phrase) => (
+                      <li
+                        key={phrase.text}
+                        className={cn(
+                          'rounded-full px-2 py-0.5 text-[11px] font-medium',
+                          TONE_CLASS[phrase.tone]
+                        )}
+                      >
+                        {phrase.text}
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 {batch.summary && (
-                  <p className="mt-2 text-xs text-muted-foreground">{batch.summary}</p>
+                  <p className="text-sm leading-relaxed text-muted-foreground">{batch.summary}</p>
                 )}
               </div>
 
               {batch.openQuestions.length > 0 && (
-                <div className="rounded-lg border border-dashed p-3">
-                  <p className="text-xs font-medium">Questions only you can answer</p>
-                  <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
-                    {batch.openQuestions.map((question) => (
-                      <li key={question}>{question}</li>
-                    ))}
-                  </ul>
+                <div className="flex gap-3 rounded-xl border border-primary/20 bg-primary/[0.04] px-3.5 py-3">
+                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden />
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-sm font-medium text-foreground">
+                      Questions only you can answer
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Adding these details to your resume lets the next draft do more.
+                    </p>
+                    <ul className="list-disc space-y-0.5 pl-4 pt-1 text-xs text-foreground/80">
+                      {batch.openQuestions.map((question) => (
+                        <li key={question}>{question}</li>
+                      ))}
+                    </ul>
+                  </div>
                 </div>
               )}
 
+              {actionable.length === 0 && (
+                <div className="rounded-xl border border-dashed px-4 py-8 text-center">
+                  <p className="text-sm font-medium text-foreground">Nothing to apply</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    This run produced no suggestions that passed the checks. Your resume is
+                    unchanged.
+                  </p>
+                </div>
+              )}
+
+              {actionable.length > 0 && (
+                <div className="space-y-3">{actionable.map(renderCard)}</div>
+              )}
+
+              {heldBack.length > 0 && (
+                <details className="group rounded-xl border border-border/70">
+                  <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
+                    <span>Held back by verification · {heldBack.length}</span>
+                    <ChevronDown
+                      className="h-3.5 w-3.5 transition-transform group-open:rotate-180"
+                      aria-hidden
+                    />
+                  </summary>
+                  <div className="space-y-3 border-t border-border/60 p-3">
+                    <p className="text-xs text-muted-foreground">
+                      These did not pass the checks, so they cannot be applied. They are shown so
+                      you can see what was considered.
+                    </p>
+                    {heldBack.map(renderCard)}
+                  </div>
+                </details>
+              )}
+
               {batch.limitations.length > 0 && (
-                <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
-                  {batch.limitations.map((limitation) => (
-                    <li key={limitation}>{limitation}</li>
-                  ))}
-                </ul>
+                <details className="group rounded-xl border border-border/70">
+                  <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
+                    <span>What could not be checked · {batch.limitations.length}</span>
+                    <ChevronDown
+                      className="h-3.5 w-3.5 transition-transform group-open:rotate-180"
+                      aria-hidden
+                    />
+                  </summary>
+                  <ul className="list-disc space-y-0.5 border-t border-border/60 py-3 pl-8 pr-3.5 text-xs text-muted-foreground">
+                    {batch.limitations.map((limitation) => (
+                      <li key={limitation}>{limitation}</li>
+                    ))}
+                  </ul>
+                </details>
               )}
-
-              {proposals.length === 0 && (
-                <p className="text-sm text-muted-foreground">
-                  This run produced no suggestions that passed the checks. Your resume is unchanged.
-                </p>
-              )}
-
-              {proposals.map((proposal) => (
-                <ProposalCard
-                  key={proposal.id}
-                  proposal={proposal}
-                  location={describeLocation?.(proposal) ?? proposalLocation(proposal)}
-                  busy={busyProposalId === proposal.id}
-                  note={proposalNotes[proposal.id] ?? null}
-                  onDecision={decide}
-                  onApply={apply}
-                />
-              ))}
             </div>
           )}
         </div>
@@ -894,20 +1204,31 @@ export function RewriteProposalsDialog({
         >
           <p className="min-w-0 truncate text-xs text-muted-foreground">
             {pane === 'review' && batch
-              ? `${batch.counts.pendingReview} to review · ${batch.counts.approved} approved · ${batch.counts.applied} applied`
-              : 'Nothing is written to your resume until you apply a suggestion.'}
+              ? batch.counts.pendingReview > 0
+                ? `${batch.counts.pendingReview} left to review`
+                : 'Nothing left to review'
+              : pane === 'history'
+                ? 'Opening a previous set does not run AI again.'
+                : 'Nothing is written to your resume until you apply a suggestion.'}
           </p>
           <div className="flex shrink-0 gap-2">
             {pane !== 'history' && (
               <Button size="sm" variant="ghost" onClick={loadHistory} disabled={isGenerating}>
-                <History className="mr-1.5 h-3.5 w-3.5" />
+                <History className="mr-1.5 h-3.5 w-3.5" aria-hidden />
                 History
               </Button>
             )}
-            {pane !== 'generate' && (
-              <Button size="sm" variant="ghost" onClick={() => setPane('generate')}>
-                <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
-                New
+            {pane === 'generate' ? (
+              <Button size="sm" onClick={() => generate(false)} disabled={!canSubmit}>
+                {isGenerating && (
+                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden />
+                )}
+                {isGenerating ? 'Drafting…' : 'Draft rewrites'}
+              </Button>
+            ) : (
+              <Button size="sm" variant="outline" onClick={() => setPane('generate')}>
+                <Plus className="mr-1.5 h-3.5 w-3.5" aria-hidden />
+                New draft
               </Button>
             )}
           </div>

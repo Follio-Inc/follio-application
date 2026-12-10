@@ -30,6 +30,12 @@ import { hasContactDraftChanges } from '@/lib/stores/builder-store';
 import { cn } from '@/lib/utils';
 
 import { saveProfileDraft } from '../../lib/save-profile-draft';
+import {
+  AiResumeAssistant,
+  AssistantCheckView,
+  AssistantChecks,
+  useAssistantChecks,
+} from '../ai-resume-assistant';
 import { useBuilderStore } from '../builder-store-provider';
 import { AiEditChangeCard } from './ai-edit-change-card';
 import { AiEditComposer, type ComposerExperience } from './ai-edit-composer';
@@ -53,7 +59,16 @@ interface AiEditPanelProps {
 
 const SLOW_AFTER_SECONDS = 25;
 
-export function AiEditPanel({ onClose }: AiEditPanelProps) {
+export function AiEditPanel(props: AiEditPanelProps) {
+  return (
+    <AiResumeAssistant>
+      <AiEditPanelBody {...props} />
+    </AiResumeAssistant>
+  );
+}
+
+function AiEditPanelBody({ onClose }: AiEditPanelProps) {
+  const { checkOpen } = useAssistantChecks();
   const draftProfile = useBuilderStore((s) => s.draftProfile);
   const contactDraft = useBuilderStore((s) => s.contactDraft);
   const savedContact = useBuilderStore((s) => s.savedContact);
@@ -184,7 +199,8 @@ export function AiEditPanel({ onClose }: AiEditPanelProps) {
       {unsaved && (
         <Banner tone="warning" role="status">
           <span className="flex-1">
-            You have unsaved edits in the editor. Save them before keeping AI changes.
+            Save your edits first. Checks read your saved resume, and AI changes cannot be kept over
+            unsaved edits.
           </span>
           <span className="flex shrink-0 gap-1.5">
             <Button
@@ -213,17 +229,28 @@ export function AiEditPanel({ onClose }: AiEditPanelProps) {
 
       {loadingBrief ? (
         <LoadingView brief={loadingBrief} onCancel={cancel} />
+      ) : checkOpen ? (
+        <AssistantCheckView onImprove={(brief) => void submit(brief)} />
       ) : !session || !review ? (
-        <>
-          <Intro />
-          <AiEditComposer
-            key={composerKey}
-            experiences={experiences}
-            initialBrief={composerBrief}
-            onSubmit={submit}
-          />
+        <div className="space-y-8">
+          <p className="text-sm text-muted-foreground">
+            Check your resume, then fix what it finds. Suggestions show up in your resume, and
+            nothing changes until you keep one.
+          </p>
+          <AssistantChecks />
+          <section aria-labelledby="assistant-polish" className="space-y-3">
+            <h3 id="assistant-polish" className="text-eyebrow">
+              Polish the writing
+            </h3>
+            <AiEditComposer
+              key={composerKey}
+              experiences={experiences}
+              initialBrief={composerBrief}
+              onSubmit={submit}
+            />
+          </section>
           {recent.length > 0 && <RecentList sessions={recent} onOpen={openSession} />}
-        </>
+        </div>
       ) : (
         <section aria-labelledby="ai-edit-results" className="space-y-6">
           <div className="sticky top-12 z-10 -mx-6 space-y-3 border-b border-border/60 bg-background/95 px-6 pb-4 pt-3 backdrop-blur supports-[backdrop-filter]:bg-background/80">
@@ -423,26 +450,6 @@ function SessionScores({
   );
 }
 
-function Intro() {
-  return (
-    <div className="flex items-start gap-3.5">
-      <span
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary to-primary/70 text-primary-foreground shadow-sm"
-        aria-hidden
-      >
-        <Sparkles className="h-5 w-5" />
-      </span>
-      <div className="min-w-0 space-y-1">
-        <h2 className="text-lg font-semibold tracking-tight">Improve your resume with AI</h2>
-        <p className="text-sm text-muted-foreground">
-          Choose what to improve. Suggestions show up right in your resume, and you keep only the
-          ones you like.
-        </p>
-      </div>
-    </div>
-  );
-}
-
 function Banner({
   tone,
   role,
@@ -597,7 +604,7 @@ function RecentList({
         className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground"
       >
         <History className="h-3.5 w-3.5" aria-hidden />
-        Recent requests
+        Recent suggestions
       </h3>
       <ul className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border/80">
         {sessions.map((item) => {

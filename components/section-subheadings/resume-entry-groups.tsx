@@ -1,6 +1,13 @@
 import { Fragment, type ReactNode } from 'react';
 
+import { ConciseEntryMenu } from '@/components/section-concise-layout/concise-entry-menu';
 import { ResumeOrgGroup } from '@/components/section-entry-grouping/resume-org-group';
+import {
+  resolveConciseLayout,
+  toConcisePiece,
+  type ConciseLayout,
+  type ConciseSource,
+} from '@/lib/section-concise-layout';
 import {
   groupConsecutiveByOrg,
   parseEntryGrouping,
@@ -81,6 +88,38 @@ function OrgGroupBlock<T extends { id: string }>({
   );
 }
 
+function ConciseGroups<T extends { id: string }>({
+  items,
+  subHeadings,
+  sectionType,
+  layout,
+}: {
+  items: T[];
+  subHeadings?: unknown;
+  sectionType: string;
+  layout: Exclude<ConciseLayout, 'off'>;
+}) {
+  const menu = (entries: T[]) => (
+    <ConciseEntryMenu
+      layout={layout}
+      pieces={entries.map((item) => toConcisePiece(sectionType, item as ConciseSource))}
+    />
+  );
+  const groups = groupEntriesBySubheadings(items, subHeadings);
+  if (!hasLabeledSubheadingGroups(groups)) return menu(items);
+
+  return (
+    <>
+      {groups.map((group) => (
+        <div key={group.id} className="resume-entry-group">
+          {group.label ? <ResumeSubheading>{group.label}</ResumeSubheading> : null}
+          {menu(group.entries)}
+        </div>
+      ))}
+    </>
+  );
+}
+
 export function ResumeEntryGroups<T extends { id: string }>({
   items,
   subHeadings,
@@ -88,6 +127,8 @@ export function ResumeEntryGroups<T extends { id: string }>({
   grouping,
   orgOf,
   locationOf,
+  sectionType,
+  conciseLayout,
   children,
 }: {
   items: T[];
@@ -96,8 +137,22 @@ export function ResumeEntryGroups<T extends { id: string }>({
   grouping?: unknown;
   orgOf?: (item: T) => string | null | undefined;
   locationOf?: (item: T) => string | null | undefined;
+  sectionType?: string;
+  conciseLayout?: unknown;
   children: (item: T, context: ResumeEntryGroupContext) => ReactNode;
 }) {
+  const concise = sectionType ? resolveConciseLayout(conciseLayout, sectionType) : 'off';
+  if (sectionType && concise !== 'off') {
+    return (
+      <ConciseGroups
+        items={items}
+        subHeadings={subHeadings}
+        sectionType={sectionType}
+        layout={concise}
+      />
+    );
+  }
+
   const groups = groupEntriesBySubheadings(items, subHeadings);
   const labeled = hasLabeledSubheadingGroups(groups);
   const mode = parseEntryGrouping(grouping);
