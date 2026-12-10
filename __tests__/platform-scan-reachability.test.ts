@@ -891,12 +891,12 @@ describe('drift report integration', { timeout: 30_000 }, () => {
       // the first seven by the new `job-fit` and `resume-edit-sessions`
       // entries, the two profile ones by the existing `app/api/profile` claim —
       // so `unmapped` stays at 0, which is the assertion that matters.
-      total: 179,
+      total: 180,
       mapped: 145,
-      excluded: 34,
+      excluded: 35,
       unmapped: 0,
       pages: 50,
-      routes: 129,
+      routes: 130,
     });
     expect(pathways?.signal === 'live-qa-pathways' && pathways.summary).toMatchObject({
       total: 9,

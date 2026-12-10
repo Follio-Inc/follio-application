@@ -274,159 +274,177 @@ export function DriftChangePanel() {
         </div>
       )}
 
-      {analysis !== null && (
-        <div className="mt-5 space-y-4">
-          <div>
-            <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Latest analysis
-            </h4>
-            <p className="mt-1 text-sm text-muted-foreground">{analysis.detail}</p>
+      {analysis !== null && <ChangeAnalysisResult analysis={analysis} />}
+    </section>
+  );
+}
+
+/**
+ * The rendered result of one analysis.
+ *
+ * Extracted from the panel above so Change Intelligence can show the same
+ * thing for any of its seven modes without a second implementation of how an
+ * analysis looks. The markup is unchanged; only the heading varies, because
+ * "Latest analysis" is wrong above a branch comparison.
+ */
+export function ChangeAnalysisResult({
+  analysis,
+  heading = 'Latest analysis',
+}: {
+  analysis: ChangeAnalysis;
+  heading?: string;
+}) {
+  return (
+    <div className="mt-5 space-y-4">
+      <div>
+        <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          {heading}
+        </h4>
+        <p className="mt-1 text-sm text-muted-foreground">{analysis.detail}</p>
+      </div>
+
+      {analysis.error !== null ? (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2">
+          <p className="text-sm">
+            <span className="font-medium">{analysis.error}</span> — nothing was analysed.
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-lg border bg-background px-3 py-2">
+              <div className="font-mono text-lg font-semibold">
+                {analysis.commit?.shortSha ?? '—'}
+              </div>
+              <div className="text-xs text-muted-foreground">Commit</div>
+            </div>
+            <Count label="Changed files" value={analysis.summary.changedFiles} />
+            <Count label="Affected features" value={analysis.summary.affectedFeatures} />
+            <Count label="Indirectly affected" value={analysis.summary.transitiveFeatures} />
+            <Count label="Unmapped files" value={analysis.summary.unmappedFiles} />
           </div>
 
-          {analysis.error !== null ? (
-            <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2">
-              <p className="text-sm">
-                <span className="font-medium">{analysis.error}</span> — nothing was analysed.
-              </p>
-            </div>
-          ) : (
-            <>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <div className="rounded-lg border bg-background px-3 py-2">
-                  <div className="font-mono text-lg font-semibold">
-                    {analysis.commit?.shortSha ?? '—'}
-                  </div>
-                  <div className="text-xs text-muted-foreground">Commit</div>
-                </div>
-                <Count label="Changed files" value={analysis.summary.changedFiles} />
-                <Count label="Affected features" value={analysis.summary.affectedFeatures} />
-                <Count label="Indirectly affected" value={analysis.summary.transitiveFeatures} />
-                <Count label="Unmapped files" value={analysis.summary.unmappedFiles} />
-              </div>
-
-              {analysis.commit !== null && (
-                <p className="text-sm">
-                  <span className="text-muted-foreground">Subject: </span>
-                  {analysis.commit.subject}
-                  {!analysis.commit.hasParent && (
-                    <span className="text-muted-foreground">
-                      {' '}
-                      (first commit — every file counts as added)
-                    </span>
-                  )}
-                </p>
+          {analysis.commit !== null && (
+            <p className="text-sm">
+              <span className="text-muted-foreground">Subject: </span>
+              {analysis.commit.subject}
+              {!analysis.commit.hasParent && (
+                <span className="text-muted-foreground">
+                  {' '}
+                  (first commit — every file counts as added)
+                </span>
               )}
-
-              <div>
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  Changed files ({analysis.files.length})
-                </h4>
-                {analysis.files.length === 0 ? (
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    git reports no file change for this commit.
-                  </p>
-                ) : (
-                  <ul className="mt-2 space-y-0.5">
-                    {analysis.files.map((file) => (
-                      <FileRow key={`${file.code}:${file.path}`} file={file} />
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              <div>
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  Affected features ({analysis.features.length})
-                </h4>
-                {analysis.features.length === 0 ? (
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    No changed file is claimed by a coverage-map feature, so the map names nothing
-                    to re-test. That is a mapping gap, not a guarantee the change is safe.
-                  </p>
-                ) : (
-                  <ul className="mt-2 space-y-3">
-                    {analysis.features.map((feature) => (
-                      <FeatureBlock key={feature.id} feature={feature} />
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              <div>
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  Affected through imports ({analysis.transitiveFeatures.length})
-                </h4>
-                {analysis.transitiveFeatures.length === 0 ? (
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    No other mapped feature imports the changed code, directly or at any depth.
-                  </p>
-                ) : (
-                  <>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      These features own no changed file, but depend on one through imports. The
-                      evidence is module-level: an import edge means the importing module uses the
-                      file, not that it uses the part of it that changed. Treat this as a reason to
-                      look, not as proof of breakage.
-                    </p>
-                    <ul className="mt-2 space-y-3">
-                      {analysis.transitiveFeatures.map((feature) => (
-                        <FeatureBlock key={feature.id} feature={feature} />
-                      ))}
-                    </ul>
-                  </>
-                )}
-              </div>
-
-              {analysis.unresolved.length > 0 && (
-                <div>
-                  <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    Not analysed for dependants ({analysis.unresolved.length})
-                  </h4>
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    The import walk could not account for these changed files, so the list above is
-                    known to be incomplete for them.
-                  </p>
-                  <ul data-testid="unresolved-changes" className="mt-2 space-y-1.5">
-                    {analysis.unresolved.map((entry) => (
-                      <li key={entry.path} className="text-xs">
-                        <code className="break-all font-mono">{entry.path}</code>
-                        <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                          {entry.reason}
-                        </span>
-                        <p className="mt-0.5 text-muted-foreground">{entry.detail}</p>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              <div>
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  Unmapped changes ({analysis.unmapped.length})
-                </h4>
-                {analysis.unmapped.length === 0 ? (
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    Every changed file is claimed by the coverage map.
-                  </p>
-                ) : (
-                  <>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      No feature declares these paths, so the Platform knows no coverage for them.
-                    </p>
-                    <ul className="mt-2 space-y-0.5">
-                      {analysis.unmapped.map((path) => (
-                        <li key={path} className="break-all font-mono text-xs">
-                          {path}
-                        </li>
-                      ))}
-                    </ul>
-                  </>
-                )}
-              </div>
-            </>
+            </p>
           )}
-        </div>
+
+          <div>
+            <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Changed files ({analysis.files.length})
+            </h4>
+            {analysis.files.length === 0 ? (
+              <p className="mt-1 text-sm text-muted-foreground">
+                git reports no file change for this commit.
+              </p>
+            ) : (
+              <ul className="mt-2 space-y-0.5">
+                {analysis.files.map((file) => (
+                  <FileRow key={`${file.code}:${file.path}`} file={file} />
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div>
+            <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Affected features ({analysis.features.length})
+            </h4>
+            {analysis.features.length === 0 ? (
+              <p className="mt-1 text-sm text-muted-foreground">
+                No changed file is claimed by a coverage-map feature, so the map names nothing to
+                re-test. That is a mapping gap, not a guarantee the change is safe.
+              </p>
+            ) : (
+              <ul className="mt-2 space-y-3">
+                {analysis.features.map((feature) => (
+                  <FeatureBlock key={feature.id} feature={feature} />
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div>
+            <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Affected through imports ({analysis.transitiveFeatures.length})
+            </h4>
+            {analysis.transitiveFeatures.length === 0 ? (
+              <p className="mt-1 text-sm text-muted-foreground">
+                No other mapped feature imports the changed code, directly or at any depth.
+              </p>
+            ) : (
+              <>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  These features own no changed file, but depend on one through imports. The
+                  evidence is module-level: an import edge means the importing module uses the file,
+                  not that it uses the part of it that changed. Treat this as a reason to look, not
+                  as proof of breakage.
+                </p>
+                <ul className="mt-2 space-y-3">
+                  {analysis.transitiveFeatures.map((feature) => (
+                    <FeatureBlock key={feature.id} feature={feature} />
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
+
+          {analysis.unresolved.length > 0 && (
+            <div>
+              <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Not analysed for dependants ({analysis.unresolved.length})
+              </h4>
+              <p className="mt-1 text-sm text-muted-foreground">
+                The import walk could not account for these changed files, so the list above is
+                known to be incomplete for them.
+              </p>
+              <ul data-testid="unresolved-changes" className="mt-2 space-y-1.5">
+                {analysis.unresolved.map((entry) => (
+                  <li key={entry.path} className="text-xs">
+                    <code className="break-all font-mono">{entry.path}</code>
+                    <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      {entry.reason}
+                    </span>
+                    <p className="mt-0.5 text-muted-foreground">{entry.detail}</p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div>
+            <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Unmapped changes ({analysis.unmapped.length})
+            </h4>
+            {analysis.unmapped.length === 0 ? (
+              <p className="mt-1 text-sm text-muted-foreground">
+                Every changed file is claimed by the coverage map.
+              </p>
+            ) : (
+              <>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  No feature declares these paths, so the Platform knows no coverage for them.
+                </p>
+                <ul className="mt-2 space-y-0.5">
+                  {analysis.unmapped.map((path) => (
+                    <li key={path} className="break-all font-mono text-xs">
+                      {path}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
+        </>
       )}
-    </section>
+    </div>
   );
 }

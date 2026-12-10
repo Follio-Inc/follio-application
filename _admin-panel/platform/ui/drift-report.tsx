@@ -502,6 +502,12 @@ export function DriftReportView({
         </p>
       </header>
 
+      {/* Change Intelligence and Test intelligence lead the tab: they are
+          what a person comes here to drive, and the scan report below is the
+          standing context for them. Both live in the one `changePanel` slot
+          (`ChangeIntelligenceSection`), so this is a move, not a copy. */}
+      {changePanel}
+
       <section
         className={cn(
           'rounded-xl border px-5 py-4',
@@ -619,8 +625,6 @@ export function DriftReportView({
           />
         ))}
       </div>
-
-      {changePanel}
 
       {quarantinePanel}
 

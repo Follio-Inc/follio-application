@@ -43,8 +43,6 @@
  * feature that still declares the old path is found.
  */
 
-import { spawnSync } from 'node:child_process';
-
 import { LIVE_QA_PATHWAYS } from '../../modules/developer/live-qa/catalog';
 import { COVERAGE_MAP } from '../coverage-map';
 import type { PlatformFeature } from '../coverage-map';
@@ -53,15 +51,37 @@ import type { ModuleGraph } from '../scan/module-graph';
 import { SOURCE_ROOTS } from '../scan/source-facts';
 import { featuresCovering } from '../scan/surface';
 
+import { buildRevisionGraph } from './revision-graph';
+import {
+  createGitRunner,
+  diffNameStatus,
+  lastFetchedAt,
+  listRepositoryRefs,
+  mergeBaseOf,
+  resolveRevision,
+  showNameStatus,
+  workingTreeNameStatus,
+  type GitResult,
+  type GitRunner,
+  type RepositoryRefs,
+  type ResolvedRevision,
+} from './revisions';
+
 import type {
   AffectedFeature,
   AffectedPathway,
+  AnalysisScope,
   AnalyzedCommit,
   ChangeAnalysis,
   ChangeAnalysisError,
   ChangedFile,
+  ChangeMode,
+  ChangeRequest,
   ChangeStatus,
+  GraphSource,
   ImpactChain,
+  RevisionCatalog,
+  RevisionDescriptor,
   UnresolvedChange,
 } from './change-types';
 
@@ -95,29 +115,15 @@ export type ChangeAnalysisOptions = {
   graph?: ModuleGraph | null;
 };
 
-export type GitResult = { status: number | null; stdout: string };
-
 /**
- * Runs one fixed git command.
+ * The git seam.
  *
- * The seam exists so tests can drive the parser and the mapper with recorded
- * git output instead of needing a repository shaped a particular way. The real
- * implementation is the only thing that ever spawns.
+ * Both types now live in `revisions.ts`, which owns every git invocation this
+ * feature makes. They are re-exported here because the tests and the package
+ * index have imported them from this module since before that file existed,
+ * and moving a type is not a reason to break a caller.
  */
-export type GitRunner = (args: string[]) => GitResult;
-
-function realGit(repoRoot: string): GitRunner {
-  return (args) => {
-    const result = spawnSync('git', args, {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      windowsHide: true,
-      // A commit touching thousands of files should truncate, not wedge.
-      maxBuffer: 8 * 1024 * 1024,
-    });
-    return { status: result.status, stdout: `${result.stdout ?? ''}` };
-  };
-}
+export type { GitResult, GitRunner } from './revisions';
 
 /** Maps git's status code to the vocabulary in `change-types.ts`. */
 export function toChangeStatus(code: string): ChangeStatus {
@@ -245,9 +251,14 @@ function reverseImpact(
   return { modules: [...chainFor.keys()].sort(), chainFor };
 }
 
-function failure(error: ChangeAnalysisError, detail: string): ChangeAnalysis {
+function failure(
+  error: ChangeAnalysisError,
+  detail: string,
+  scope: AnalysisScope = emptyScope('latest', 'the latest commit')
+): ChangeAnalysis {
   return {
     commit: null,
+    scope,
     files: [],
     features: [],
     transitiveFeatures: [],
@@ -296,57 +307,321 @@ export function readLatestCommit(git: GitRunner): AnalyzedCommit | null {
   };
 }
 
+/** An empty scope, for a failure that happened before one could be built. */
+function emptyScope(mode: ChangeMode, label: string): AnalysisScope {
+  return {
+    mode,
+    label,
+    base: null,
+    target: null,
+    targetIsWorkingTree: false,
+    graphSource: 'none',
+    graphRevision: null,
+    mapFidelity: 'current-map',
+    limitations: [],
+    analyzedAt: new Date().toISOString(),
+  };
+}
+
+/** A resolved revision, in the shape the scope reports. */
+function describeRevision(revision: ResolvedRevision): RevisionDescriptor {
+  return {
+    token: revision.token,
+    sha: revision.sha,
+    shortSha: revision.shortSha,
+    subject: revision.subject,
+    refKind: revision.ref?.kind ?? null,
+  };
+}
+
 /**
  * Analyses the latest commit against the coverage map.
  *
- * Takes no commit argument on purpose — see the git-safety note above.
+ * Kept exactly as it was — no arguments, one supported analysis — because
+ * every existing caller, route and test depends on that contract. It is now
+ * one mode of `analyzeChange`, which is where the other six live.
  */
 export function analyzeLatestChange(options: ChangeAnalysisOptions = {}): ChangeAnalysis {
+  return analyzeChange({ mode: 'latest' }, options);
+}
+
+/**
+ * Analyses any of the seven supported comparisons.
+ *
+ * Every revision the caller names is validated by `resolveRevision` against
+ * the refs this repository actually has before it reaches an argv; a token
+ * that is neither a known ref nor a verifiable commit is refused here rather
+ * than passed through. Nothing in this function fetches, checks out, merges
+ * or writes.
+ */
+export function analyzeChange(
+  request: ChangeRequest,
+  options: ChangeAnalysisOptions = {}
+): ChangeAnalysis {
   const repoRoot = options.repoRoot ?? process.cwd();
   const features = options.features ?? COVERAGE_MAP;
-  const git = options.git ?? realGit(repoRoot);
+  const git = options.git ?? createGitRunner(repoRoot);
+  const mode = request.mode;
 
   let inside: GitResult;
   try {
     inside = git(['rev-parse', '--is-inside-work-tree']);
   } catch {
-    return failure('git-unavailable', 'git could not be run, so no commit could be read.');
+    return failure(
+      'git-unavailable',
+      'git could not be run, so no commit could be read.',
+      emptyScope(mode, 'unavailable')
+    );
   }
   if (inside.status !== 0 || inside.stdout.trim() !== 'true') {
-    return failure('not-a-repository', 'This directory is not a git work tree.');
+    return failure(
+      'not-a-repository',
+      'This directory is not a git work tree.',
+      emptyScope(mode, 'unavailable')
+    );
   }
 
-  let commit: AnalyzedCommit | null;
-  try {
-    commit = readLatestCommit(git);
-  } catch {
-    return failure('read-failed', 'git failed while reading the latest commit.');
-  }
-  if (commit === null) {
-    return failure('no-commits', 'The repository has no commit to analyse yet.');
+  // Read lazily. `latest` and `working-tree` name no revision, so neither
+  // needs the ref catalogue — and neither should pay for it, nor should a
+  // caller driving those two modes with a recorded git transcript have to
+  // record commands they never asked for.
+  let refsCache: RepositoryRefs | null = null;
+  const refsOf = (): RepositoryRefs => (refsCache ??= listRepositoryRefs(git));
+
+  /** Whether the working tree differs from HEAD. Unknown counts as clean. */
+  const isDirty = (): boolean => {
+    const status = git(['status', '--porcelain']);
+    return status.status === 0 && status.stdout.trim() !== '';
+  };
+
+  /** Validates one caller-supplied side, or explains why it cannot be used. */
+  const resolve = (token: unknown, side: string) => {
+    const outcome = resolveRevision(git, token, refsOf());
+    if (outcome.ok) return { ok: true as const, revision: outcome.revision };
+    return {
+      ok: false as const,
+      analysis: failure(
+        'unknown-revision',
+        `The ${side} revision was refused: ${outcome.detail}`,
+        emptyScope(mode, `${side} revision refused`)
+      ),
+    };
+  };
+
+  const limitations: string[] = [];
+  let commit: AnalyzedCommit | null = null;
+  let base: ResolvedRevision | null = null;
+  let target: ResolvedRevision | null = null;
+  let targetIsWorkingTree = false;
+  let label = '';
+  let nameStatus: GitResult;
+
+  switch (mode) {
+    case 'latest': {
+      try {
+        commit = readLatestCommit(git);
+      } catch {
+        return failure(
+          'read-failed',
+          'git failed while reading the latest commit.',
+          emptyScope(mode, 'the latest commit')
+        );
+      }
+      if (commit === null) {
+        return failure(
+          'no-commits',
+          'The repository has no commit to analyse yet.',
+          emptyScope(mode, 'the latest commit')
+        );
+      }
+      label = `the latest commit (${commit.shortSha})`;
+      // On a root commit this lists the whole tree as added, which is the
+      // honest answer for "what did this commit change".
+      nameStatus = showNameStatus(git, 'HEAD');
+      break;
+    }
+
+    case 'working-tree': {
+      const { tracked, untracked } = workingTreeNameStatus(git);
+      if (tracked.status !== 0) {
+        return failure(
+          'read-failed',
+          'git could not list the working tree’s changes.',
+          emptyScope(mode, 'the working tree')
+        );
+      }
+      // Untracked files carry no status code because git is not tracking
+      // them; they are appended as additions, which is what they are.
+      const added = untracked.map((path) => `A\0${path}\0`).join('');
+      nameStatus = { status: 0, stdout: `${tracked.stdout}${added}` };
+      targetIsWorkingTree = true;
+      label = 'the working tree against HEAD';
+      if (untracked.length > 0) {
+        limitations.push(
+          `${untracked.length} untracked ${untracked.length === 1 ? 'file is' : 'files are'} included as additions. Ignored files are excluded, so anything matched by .gitignore is absent from this analysis.`
+        );
+      }
+      break;
+    }
+
+    case 'commit': {
+      const resolved = resolve(request.target, 'target');
+      if (!resolved.ok) return resolved.analysis;
+      target = resolved.revision;
+      label = `commit ${target.shortSha} against its parent`;
+      nameStatus = showNameStatus(git, target.sha);
+      break;
+    }
+
+    case 'commit-range':
+    case 'branch-range':
+    case 'merge-base': {
+      const resolvedBase = resolve(request.base, 'base');
+      if (!resolvedBase.ok) return resolvedBase.analysis;
+      const resolvedTarget = resolve(request.target, 'target');
+      if (!resolvedTarget.ok) return resolvedTarget.analysis;
+
+      base = resolvedBase.revision;
+      target = resolvedTarget.revision;
+
+      if (mode === 'merge-base') {
+        const fork = mergeBaseOf(git, base.sha, target.sha);
+        if (fork === null) {
+          return failure(
+            'no-merge-base',
+            `${base.token} and ${target.token} share no history, so there is nothing to compare since they diverged.`,
+            emptyScope(mode, 'no shared history')
+          );
+        }
+        label = `${target.token} since it diverged from ${base.token}`;
+        nameStatus = diffNameStatus(git, fork, target.sha);
+      } else {
+        label = `${base.token} compared with ${target.token}`;
+        nameStatus = diffNameStatus(git, base.sha, target.sha);
+      }
+      break;
+    }
+
+    case 'branch-vs-default': {
+      const refs = refsOf();
+      if (refs.head === null) {
+        return failure(
+          'no-commits',
+          'The repository has no commit to analyse yet.',
+          emptyScope(mode, 'the current branch against the default')
+        );
+      }
+      if (refs.defaultBranch === null) {
+        return failure(
+          'no-default-branch',
+          'This repository has neither a main nor a master branch, locally or on a remote, so there is no default to compare against.',
+          emptyScope(mode, 'no default branch')
+        );
+      }
+      const resolvedBase = resolve(refs.defaultBranch, 'base');
+      if (!resolvedBase.ok) return resolvedBase.analysis;
+      const resolvedTarget = resolve(refs.currentBranch ?? refs.head.sha, 'target');
+      if (!resolvedTarget.ok) return resolvedTarget.analysis;
+
+      base = resolvedBase.revision;
+      target = resolvedTarget.revision;
+
+      const fork = mergeBaseOf(git, base.sha, target.sha);
+      if (fork === null) {
+        return failure(
+          'no-merge-base',
+          `${target.token} shares no history with ${base.token}.`,
+          emptyScope(mode, 'no shared history')
+        );
+      }
+      label = `${target.token} since it diverged from ${base.token}`;
+      nameStatus = diffNameStatus(git, fork, target.sha);
+      break;
+    }
+
+    default: {
+      return failure(
+        'unknown-revision',
+        `${String(mode)} is not a supported analysis mode.`,
+        emptyScope('latest', 'unsupported mode')
+      );
+    }
   }
 
-  // On a root commit `git show` lists the whole tree as added, which is the
-  // honest answer for "what did this commit change" and needs no special case.
-  let shown: GitResult;
-  try {
-    shown = git([
-      'show',
-      '--no-color',
-      '--name-status',
-      '--find-renames',
-      '--format=',
-      '-z',
-      'HEAD',
-    ]);
-  } catch {
-    return failure('read-failed', 'git failed while listing the commit’s files.');
-  }
-  if (shown.status !== 0) {
-    return failure('read-failed', 'git could not list the files in the latest commit.');
+  if (nameStatus.status !== 0) {
+    return failure(
+      'read-failed',
+      'git could not list the files this comparison changed.',
+      emptyScope(mode, label)
+    );
   }
 
-  const files = parseNameStatus(shown.stdout);
+  const files = parseNameStatus(nameStatus.stdout);
+
+  // ----------------------------------------------------------------
+  // Which graph answers "what imports this?"
+  // ----------------------------------------------------------------
+  //
+  // The working tree's graph is correct only for the working tree, and for
+  // HEAD when nothing is uncommitted. For any other revision it would answer
+  // a question about today while being presented as an answer about then, so
+  // the graph is built from that revision's own source instead.
+
+  let graph: ModuleGraph | null;
+  let graphSource: GraphSource = 'none';
+  let graphRevision: string | null = null;
+
+  const revisionForGraph = targetIsWorkingTree ? null : (target?.sha ?? commit?.sha ?? null);
+  const dirtyForLatest = mode === 'latest' && options.graph === undefined && isDirty();
+
+  if (options.graph !== undefined) {
+    graph = options.graph;
+    graphSource = graph === null ? 'none' : 'working-tree';
+  } else if (targetIsWorkingTree || (mode === 'latest' && !dirtyForLatest)) {
+    // The working tree is the right graph for the working tree, and — when
+    // nothing is uncommitted — it is byte-for-byte HEAD's graph too.
+    graph = buildModuleGraph({ repoRoot });
+    graphSource = 'working-tree';
+  } else if (revisionForGraph !== null) {
+    const built = buildRevisionGraph(git, repoRoot, revisionForGraph);
+    graph = built.graph;
+    graphSource = built.graph === null ? 'none' : 'revision';
+    graphRevision = built.graph === null ? null : revisionForGraph;
+    if (built.unavailable !== null) limitations.push(built.unavailable);
+  } else {
+    graph = null;
+  }
+
+  if (dirtyForLatest) {
+    limitations.push(
+      'The working tree has uncommitted changes, so the dependency graph was built from HEAD’s own source rather than from the files on disk.'
+    );
+  }
+
+  if (graphSource === 'revision') {
+    limitations.push(
+      'Dependency impact was derived from this revision’s own source, not from the working tree.'
+    );
+  }
+
+  if (!targetIsWorkingTree && mode !== 'latest') {
+    limitations.push(
+      'Features were attributed with the coverage map as it exists in the working tree. The map at the analysed revision may have claimed different paths, and this analysis cannot tell you whether it did.'
+    );
+  }
+
+  const scope: AnalysisScope = {
+    mode,
+    label,
+    base: base === null ? null : describeRevision(base),
+    target: target === null ? null : describeRevision(target),
+    targetIsWorkingTree,
+    graphSource,
+    graphRevision,
+    mapFidelity: 'current-map',
+    limitations,
+    analyzedAt: new Date().toISOString(),
+  };
 
   // One pass: every file either maps to features or is unmapped. The matched
   // paths and locations are collected per feature so the panel can show *why*
@@ -402,8 +677,6 @@ export function analyzeLatestChange(options: ChangeAnalysisOptions = {}): Change
   // Transitive pass: who imports what changed?
   // ----------------------------------------------------------------
 
-  const graph = options.graph === null ? null : (options.graph ?? buildModuleGraph({ repoRoot }));
-
   const seeds: string[] = [];
   const unresolved: UnresolvedChange[] = [];
 
@@ -418,7 +691,7 @@ export function analyzeLatestChange(options: ChangeAnalysisOptions = {}): Change
           path: file.path,
           reason: 'deleted',
           detail:
-            'Removed by this commit, so the graph built from HEAD holds no importers to walk back from. Anything that still imports it is a broken import, which the build reports rather than this.',
+            'Removed by this change, so the graph for the analysed revision holds no importers to walk back from. What depended on it before the removal would have to be read from the base revision, which this analysis does not do. Anything that still imports it is a broken import, which the build reports rather than this.',
         });
         continue;
       }
@@ -455,14 +728,14 @@ export function analyzeLatestChange(options: ChangeAnalysisOptions = {}): Change
   const directIds = new Set(affected.map((feature) => feature.id));
   const byTransitive = new Map<string, { modules: string[]; chains: ImpactChain[] }>();
 
-  for (const module of impact.modules) {
-    const chain = impact.chainFor.get(module);
+  for (const modulePath of impact.modules) {
+    const chain = impact.chainFor.get(modulePath);
     if (!chain) continue;
 
-    for (const id of featuresCovering([module], features)) {
+    for (const id of featuresCovering([modulePath], features)) {
       if (directIds.has(id)) continue;
       const entry = byTransitive.get(id) ?? { modules: [], chains: [] };
-      entry.modules.push(module);
+      entry.modules.push(modulePath);
       entry.chains.push(chain);
       byTransitive.set(id, entry);
     }
@@ -502,6 +775,7 @@ export function analyzeLatestChange(options: ChangeAnalysisOptions = {}): Change
 
   return {
     commit,
+    scope,
     files,
     features: affected,
     transitiveFeatures,
@@ -520,14 +794,55 @@ export function analyzeLatestChange(options: ChangeAnalysisOptions = {}): Change
       unresolvedFiles: unresolved.length,
     },
     error: null,
-    detail: describe(
-      files.length,
-      affected.length,
-      sortedUnmapped.length,
-      commit,
-      transitiveFeatures.length
-    ),
+    detail:
+      commit === null
+        ? describeComparison(
+            scope,
+            files.length,
+            affected.length,
+            sortedUnmapped.length,
+            transitiveFeatures.length
+          )
+        : describe(
+            files.length,
+            affected.length,
+            sortedUnmapped.length,
+            commit,
+            transitiveFeatures.length
+          ),
   };
+}
+
+/**
+ * The same sentence as `describe`, for a comparison that has no single commit.
+ *
+ * Kept separate rather than folded in: the commit wording a reader already
+ * knows is unchanged, and a comparison says what it compared instead of
+ * naming a commit it does not have.
+ */
+function describeComparison(
+  scope: AnalysisScope,
+  changed: number,
+  affected: number,
+  unmapped: number,
+  transitive: number
+): string {
+  if (changed === 0) {
+    return `${scope.label} changed no files that git reports.`;
+  }
+
+  const owned = affected === 1 ? '1 mapped feature' : `${affected} mapped features`;
+  const files = changed === 1 ? '1 file' : `${changed} files`;
+  const tail =
+    unmapped === 0
+      ? 'Every changed file is claimed by the coverage map.'
+      : `${unmapped} changed ${unmapped === 1 ? 'file is' : 'files are'} not claimed by any feature.`;
+  const indirect =
+    transitive === 0
+      ? ''
+      : ` ${transitive} further ${transitive === 1 ? 'feature depends' : 'features depend'} on the changed code through imports.`;
+
+  return `Comparing ${scope.label}: ${files} changed, touching ${owned}. ${tail}${indirect}`;
 }
 
 function describe(
@@ -556,4 +871,45 @@ function describe(
       : ` ${transitive} further ${transitive === 1 ? 'feature depends' : 'features depend'} on the changed code through imports.`;
 
   return `${commit.shortSha} changed ${files}, touching ${owned}. ${tail}${indirect}${root}`;
+}
+
+/**
+ * What this repository can offer the revision selectors.
+ *
+ * Trimmed on purpose: a ref's full object name is kept only for commits,
+ * where it is the token a caller sends back, and every other field is what a
+ * picker needs to show a row. Nothing here is a path, a credential or a file
+ * content, so this is the one Change Intelligence response a viewer can read
+ * without reading the repository itself.
+ */
+export function buildRevisionCatalog(options: ChangeAnalysisOptions = {}): RevisionCatalog {
+  const repoRoot = options.repoRoot ?? process.cwd();
+  const git = options.git ?? createGitRunner(repoRoot);
+  const refs = listRepositoryRefs(git);
+
+  const trim = (ref: { name: string; shortSha: string; subject: string; committedAt: string }) => ({
+    name: ref.name,
+    shortSha: ref.shortSha,
+    subject: ref.subject,
+    committedAt: ref.committedAt,
+  });
+
+  return {
+    currentBranch: refs.currentBranch,
+    defaultBranch: refs.defaultBranch,
+    head:
+      refs.head === null
+        ? null
+        : {
+            sha: refs.head.sha,
+            shortSha: refs.head.shortSha,
+            subject: refs.head.subject,
+            committedAt: refs.head.committedAt,
+          },
+    branches: refs.branches.map(trim),
+    remotes: refs.remotes.map(trim),
+    commits: refs.recentCommits,
+    dirty: refs.dirty,
+    lastFetchedAt: lastFetchedAt(git),
+  };
 }

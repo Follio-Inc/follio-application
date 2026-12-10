@@ -17,23 +17,34 @@
  */
 
 export {
+  analyzeChange,
   analyzeLatestChange,
+  buildRevisionCatalog,
   parseNameStatus,
   readLatestCommit,
   toChangeStatus,
 } from './change-analysis';
 export type { ChangeAnalysisOptions, GitResult, GitRunner } from './change-analysis';
+export { isSafeRefToken } from './revisions';
+export { buildRevisionGraph, clearRevisionGraphCache } from './revision-graph';
 export type {
   AffectedFeature,
   AffectedPathway,
+  AnalysisScope,
   AnalyzedCommit,
   ChangeAnalysis,
   ChangeAnalysisError,
   ChangeAnalysisSummary,
   ChangedFile,
+  ChangeMode,
+  ChangeRequest,
   ChangeStatus,
+  GraphSource,
   ImpactChain,
   ImpactKind,
+  MapFidelity,
+  RevisionCatalog,
+  RevisionDescriptor,
   UnresolvedChange,
   UnresolvedReason,
 } from './change-types';

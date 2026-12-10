@@ -185,11 +185,137 @@ export type ChangeAnalysisError =
   | 'git-unavailable'
   | 'not-a-repository'
   | 'no-commits'
-  | 'read-failed';
+  | 'read-failed'
+  /** A revision the caller named is malformed, or this repository lacks it. */
+  | 'unknown-revision'
+  /** Two revisions were named that share no history, so nothing can be compared. */
+  | 'no-merge-base'
+  /** The mode needs a default branch and this repository has none. */
+  | 'no-default-branch';
+
+/**
+ * What an analysis was asked to look at.
+ *
+ * Seven modes, each a different pair of things to compare. They exist as a
+ * closed union rather than a free-form range string for the reason spelled
+ * out in `revisions.ts`: a range is syntax git parses, and nothing a browser
+ * sends should ever become syntax.
+ */
+export type ChangeMode =
+  /** The newest commit on the current branch, against its parent. */
+  | 'latest'
+  /** Staged, unstaged and untracked changes, against `HEAD`. */
+  | 'working-tree'
+  /** One chosen commit, against its parent. */
+  | 'commit'
+  /** Two chosen commits, compared directly. */
+  | 'commit-range'
+  /** Two chosen branches, compared directly. */
+  | 'branch-range'
+  /** The current branch against this repository's default branch. */
+  | 'branch-vs-default'
+  /** A target against where it last diverged from a base. */
+  | 'merge-base';
+
+/** What a caller asks for. Both revisions are validated server-side. */
+export type ChangeRequest = {
+  mode: ChangeMode;
+  /** The older side. Required by the comparison modes, ignored by the rest. */
+  base?: string;
+  /** The newer side. Required by `commit`, the comparison modes and `merge-base`. */
+  target?: string;
+};
+
+/** One side of a comparison, once resolved. */
+export type RevisionDescriptor = {
+  /** The token the caller supplied, or the one the mode chose for them. */
+  token: string;
+  sha: string;
+  shortSha: string;
+  subject: string;
+  /** `branch`, `remote`, `tag` when the token named a ref; null for a raw commit. */
+  refKind: 'branch' | 'remote' | 'tag' | null;
+};
+
+/**
+ * Where the dependency graph used for the transitive pass came from.
+ *
+ * `working-tree` is the live graph the Drift page already builds.
+ * `revision` is one built from a commit's own source, which is what makes a
+ * historical analysis honest. `none` means the pass did not run.
+ */
+export type GraphSource = 'working-tree' | 'revision' | 'none';
+
+/**
+ * How well the coverage map matches the revision being analysed.
+ *
+ * Never anything but `current-map`: the map is evaluated at process start
+ * and describes the working tree. The field exists so the UI can say which
+ * map did the attributing rather than leaving the reader to assume, and so a
+ * future revision-aware map has somewhere to announce itself.
+ */
+export type MapFidelity = 'current-map';
+
+/** What was compared, how, and where the answer is known to be incomplete. */
+export type AnalysisScope = {
+  mode: ChangeMode;
+  /** One phrase naming the comparison, for a heading. */
+  label: string;
+  /** The older side, or null for modes that have only one. */
+  base: RevisionDescriptor | null;
+  /** The newer side, or null when the target is the working tree. */
+  target: RevisionDescriptor | null;
+  /** True when the newer side is the working tree rather than a commit. */
+  targetIsWorkingTree: boolean;
+  graphSource: GraphSource;
+  /** The revision the graph was built from, when `graphSource` is `revision`. */
+  graphRevision: string | null;
+  mapFidelity: MapFidelity;
+  /**
+   * Where this analysis is known to be less than complete, in plain
+   * sentences. Empty when nothing qualifies. Never inferred by the UI: a
+   * limitation the server did not state is not shown.
+   */
+  limitations: string[];
+  /** When the analysis ran. */
+  analyzedAt: string;
+};
+
+/**
+ * What this repository can offer a selector, and how current it is.
+ *
+ * `lastFetchedAt` is the whole point of the remote half: a remote-tracking
+ * ref is a copy taken at a moment in the past, and nothing here fetches to
+ * refresh it. Saying when the copy was taken is the difference between
+ * "this is the remote" and "this is what the remote looked like then".
+ */
+export type RevisionCatalog = {
+  currentBranch: string | null;
+  defaultBranch: string | null;
+  head: { sha: string; shortSha: string; subject: string; committedAt: string } | null;
+  branches: { name: string; shortSha: string; subject: string; committedAt: string }[];
+  remotes: { name: string; shortSha: string; subject: string; committedAt: string }[];
+  commits: {
+    sha: string;
+    shortSha: string;
+    subject: string;
+    author: string;
+    committedAt: string;
+  }[];
+  /** Whether the working tree differs from `HEAD`. */
+  dirty: boolean;
+  /** ISO timestamp of the last fetch, or null when this clone has never fetched. */
+  lastFetchedAt: string | null;
+};
 
 /** The whole result. `commit` is null exactly when `error` is set. */
 export type ChangeAnalysis = {
   commit: AnalyzedCommit | null;
+  /**
+   * What was compared. Always present, including on a failure, so a caller
+   * can say which analysis failed rather than only that one did.
+   */
+  scope: AnalysisScope;
   files: ChangedFile[];
   /**
    * Features a changed path matched by `codeLocations`, sorted by id.

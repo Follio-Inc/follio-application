@@ -1,6 +1,6 @@
 import { buildDriftView, buildQuarantineView } from '@/_admin-panel/platform/drift';
 import {
-  DriftChangePanel,
+  ChangeIntelligenceSection,
   DriftQuarantinePanel,
   DriftReportView,
 } from '@/_admin-panel/platform/ui';
@@ -38,7 +38,7 @@ export default async function AdminPlatformDriftPage() {
   return (
     <DriftReportView
       view={buildDriftView()}
-      changePanel={<DriftChangePanel />}
+      changePanel={<ChangeIntelligenceSection />}
       quarantinePanel={
         <DriftQuarantinePanel
           view={(() => {

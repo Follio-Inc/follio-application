@@ -32,6 +32,7 @@ import type { GitResult } from '@/_admin-panel/platform/drift';
 import { DriftChangePanel } from '@/_admin-panel/platform/ui/drift-change-panel';
 
 const ANALYSIS = '_admin-panel/platform/drift/change-analysis.ts';
+const REVISIONS = '_admin-panel/platform/drift/revisions.ts';
 const TYPES = '_admin-panel/platform/drift/change-types.ts';
 const PANEL = '_admin-panel/platform/ui/drift-change-panel.tsx';
 const ROUTE = 'app/api/admin/platform/drift/analyze/route.ts';
@@ -424,11 +425,35 @@ describe('git safety', () => {
   const executable = codeOf(read(ANALYSIS));
 
   it('runs only read-only git subcommands', () => {
-    const args = [...source.matchAll(/git\(\[([\s\S]*?)\]\)/g)].map((match) => match[1]);
-    expect(args.length, 'the module should invoke git').toBeGreaterThan(0);
+    // Both halves of the feature: this module still invokes git directly for
+    // the modes that name no revision, and `revisions.ts` owns the rest.
+    // The union is what matters, so the assertion reads both.
+    const blocks = [source, withoutComments(read(REVISIONS))].flatMap((text) =>
+      [...text.matchAll(/git\(\[([\s\S]*?)\]/g)].map((match) => match[1])
+    );
+    expect(blocks.length, 'the feature should invoke git').toBeGreaterThan(0);
 
-    const subcommands = args.map((block) => /'([a-z-]+)'/.exec(block)?.[1]);
-    expect([...new Set(subcommands)].sort()).toEqual(['log', 'rev-parse', 'show']);
+    const subcommands = [...new Set(blocks.map((block) => /'([a-z-]+)'/.exec(block)?.[1]))].sort();
+
+    // Every one of these only reads. None writes to the repository, the
+    // index or the working tree.
+    const readOnly = [
+      'cat-file',
+      'diff',
+      'for-each-ref',
+      'log',
+      'ls-files',
+      'ls-tree',
+      'merge-base',
+      'rev-list',
+      'rev-parse',
+      'show',
+      'status',
+    ];
+
+    for (const subcommand of subcommands) {
+      expect(readOnly, `'${subcommand}' is not on the read-only allowlist`).toContain(subcommand);
+    }
   });
 
   it('never names a command that could change the repository', () => {
@@ -436,6 +461,14 @@ describe('git safety', () => {
     // `rm`, and `commit` is a legitimate identifier in `readLatestCommit`.
     // The subcommand allowlist above is the strong assertion; this one catches
     // a forbidden verb smuggled in as a later argument.
+    //
+    // `case 'commit':` and friends are stripped first: the mode union names
+    // an analysis a caller can ask for, never a git subcommand, and a switch
+    // label is not an argv.
+    const source = withoutComments(read(ANALYSIS))
+      .replace(/case\s+'[a-z-]+':/g, '')
+      .concat('\n', withoutComments(read(REVISIONS)));
+
     for (const forbidden of [
       'checkout',
       'reset',
@@ -463,10 +496,17 @@ describe('git safety', () => {
   });
 
   it('passes an argv array and never a shell', () => {
-    expect(executable).toContain('spawnSync(');
-    expect(executable).not.toMatch(/shell\s*:/);
-    expect(executable).not.toMatch(/exec\(|execSync\(/);
-    // Every git call site passes a literal array.
+    // Spawning moved to `revisions.ts`, which owns every git invocation.
+    const spawning = codeOf(read(REVISIONS));
+    expect(spawning).toContain('spawnSync(');
+
+    for (const text of [executable, spawning]) {
+      expect(text).not.toMatch(/shell\s*:/);
+      expect(text).not.toMatch(/exec\(|execSync\(/);
+    }
+
+    // Every git call site passes a literal array. `git(a, b)` — a runner
+    // called with a prepared variable — would not.
     expect(source).toMatch(/git\(\[/);
     expect(source).not.toMatch(/git\((?!\[)[a-zA-Z]/);
   });
@@ -482,9 +522,10 @@ describe('git safety', () => {
     expect(source).toContain("const UNIT_ESCAPE = '%x00'");
   });
 
-  it('takes no commit from a caller', () => {
-    // `analyzeLatestChange` accepts repoRoot, features and the git seam only.
-    expect(executable).not.toMatch(/commitish|revision|range|sha\s*[?:]\s*string/);
+  it('still takes no commit from a caller on the options seam', () => {
+    // `analyzeLatestChange` is unchanged: repoRoot, features and the git seam.
+    // A revision now reaches `analyzeChange` through `ChangeRequest`, which is
+    // validated — the options object is not where one may be smuggled in.
     const signature = /export type ChangeAnalysisOptions = \{([\s\S]*?)\};/.exec(
       read(ANALYSIS)
     )?.[1];
@@ -492,11 +533,35 @@ describe('git safety', () => {
     expect(signature).not.toMatch(/commit|sha|ref|range/i);
   });
 
+  it('validates every caller-supplied revision before it reaches an argv', () => {
+    const code = codeOf(read(ANALYSIS));
+
+    // The request's own fields are never handed to git. They go to
+    // `resolve`, which calls `resolveRevision`, and only the resolved object
+    // name is used afterwards.
+    expect(code).toContain('resolveRevision(');
+    expect(code).not.toMatch(/git\(\[[^\]]*request\./);
+    expect(code).not.toMatch(/(showNameStatus|diffNameStatus|mergeBaseOf)\([^)]*request\./);
+
+    // And the validator itself refuses the shapes that would be dangerous.
+    // Read without comments rather than through `codeOf`, which blanks string
+    // literals — and the literals are the point here.
+    const validator = withoutComments(read(REVISIONS));
+    expect(validator).toContain('isSafeRefToken');
+    expect(validator).toMatch(/startsWith\('-'\)/);
+    expect(validator).toMatch(/includes\('\.\.'\)/);
+  });
+
   it('prefers machine-readable output over human-formatted status', () => {
-    expect(source).toContain("'--name-status'");
-    expect(source).toContain("'-z'");
-    // `git status` is for the working tree, not a commit, and is not parsed.
-    expect(source).not.toMatch(/'status'|--porcelain/);
+    const reader = withoutComments(read(REVISIONS));
+    expect(reader).toContain("'--name-status'");
+    expect(reader).toContain("'-z'");
+    // `git status` is read for one bit — whether the tree is dirty — and only
+    // ever in its machine-readable form.
+    const statusCalls = [...reader.matchAll(/git\(\['status'([^\]]*)\]/g)].map((m) => m[1]);
+    for (const call of statusCalls) {
+      expect(call, 'a status call must be --porcelain').toContain('--porcelain');
+    }
   });
 });
 
@@ -583,19 +648,42 @@ describe('the route', () => {
     expect(source).toContain("dynamic = 'force-dynamic'");
   });
 
-  it('accepts no input at all', () => {
+  it('reads only a mode and two revisions from the body', () => {
     const executable = codeOf(source);
 
-    expect(executable).not.toContain('request.json');
+    // No query string, no headers, no path parameter: the body is the only
+    // input surface, and three fields are the whole of it.
     expect(executable).not.toContain('searchParams');
-    expect(executable).not.toMatch(/request\s*:/);
-    // The handler takes no parameter, so there is nothing to read.
-    expect(withoutComments(source)).toMatch(/export async function POST\(\)/);
+    expect(executable).not.toContain('headers.get');
+    expect(withoutComments(source)).toMatch(/mode\?: unknown; base\?: unknown; target\?: unknown/);
+  });
+
+  it('validates every field before the analysis sees it', () => {
+    const executable = codeOf(source);
+
+    // The mode is checked against a closed list, and both revisions against
+    // the shared syntactic filter — in the route, before `analyzeChange`.
+    expect(executable).toContain('MODES.includes');
+    expect(executable).toContain('isSafeRefToken');
+
+    const callIndex = executable.indexOf('analyzeChange(');
+    expect(callIndex).toBeGreaterThan(executable.indexOf('isSafeRefToken'));
+
+    // And the request handed on is the one the route built, never the body.
+    expect(executable).toMatch(/analyzeChange\(parsed\.request\)/);
+  });
+
+  it('still analyses HEAD when given no body', () => {
+    // The contract the panel shipped with: POST, no body, analyse HEAD.
+    // Read without comments rather than through `codeOf`, which blanks the
+    // string literal this is looking for.
+    expect(withoutComments(source)).toMatch(/mode: 'latest'/);
+    expect(withoutComments(source)).toMatch(/text\.trim\(\) === ''/);
   });
 
   it('delegates and derives nothing of its own', () => {
-    expect(source).toContain('analyzeLatestChange()');
-    expect(codeOf(source)).not.toMatch(/featuresCovering|COVERAGE_MAP|spawn|git/);
+    expect(source).toContain('analyzeChange(');
+    expect(codeOf(source)).not.toMatch(/featuresCovering|COVERAGE_MAP|spawn/);
   });
 
   it('is not cached', () => {
@@ -635,8 +723,11 @@ describe('the Drift page', () => {
   const page = read(DRIFT_PAGE);
 
   it('passes the panel as a slot, still in a thin shim', () => {
-    expect(page).toContain('DriftChangePanel');
-    expect(page).toContain('changePanel={<DriftChangePanel />}');
+    // The slot now receives the composed section, which stacks Change
+    // Intelligence above the original single-mode panel. The rule being
+    // asserted is unchanged: the page passes a slot and builds no markup.
+    expect(page).toContain('ChangeIntelligenceSection');
+    expect(page).toContain('changePanel={<ChangeIntelligenceSection />}');
     // Item 17's assertions still hold: no markup, no logic of its own.
     expect(page).not.toMatch(/className=|\.map\(|\.filter\(/);
   });

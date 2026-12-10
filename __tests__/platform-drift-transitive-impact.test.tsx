@@ -310,7 +310,7 @@ describe('file statuses the walk cannot follow are reported, not hidden', () => 
       {
         path: 'lib/shared/format.ts',
         reason: 'deleted',
-        detail: expect.stringContaining('Removed by this commit'),
+        detail: expect.stringContaining('Removed by this change'),
       },
     ]);
     expect(result.summary.unresolvedFiles).toBe(1);
