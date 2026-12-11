@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { MatchMetrics } from '@/components/jd-align/match-metrics';
 import { matchKeywords } from '@/services/ai/evaluate/keywords';
+import { KEYWORD_COVERAGE_BASIS } from '@/services/ai/evaluate/types';
 import { parseExpertRead } from '@/services/ai/judge/job-fit';
 
 describe('matchKeywords', () => {
@@ -136,6 +137,9 @@ describe('MatchMetrics', () => {
         keywords={{
           jobCoverage: 67,
           resumeCoverage: 100,
+          detectedJobKeywords: 3,
+          detectedResumeKeywords: 2,
+          basis: KEYWORD_COVERAGE_BASIS,
           presentOnResume: ['Python', 'Kubernetes'],
           missingFromResume: ['GraphQL'],
           presentInJob: ['Python'],
@@ -156,7 +160,7 @@ describe('MatchMetrics', () => {
 
     expect(html).toContain('ATS keywords');
     expect(html).toContain('67');
-    expect(html).toContain('2 of 3 job keywords are on the resume.');
+    expect(html).toContain('2 of 3 detected job keywords are on the resume.');
     expect(html).toContain('GraphQL');
     expect(html).toContain('aria-pressed="true"');
     expect(html).toContain('Expert read');
@@ -170,6 +174,9 @@ describe('MatchMetrics', () => {
         keywords={{
           jobCoverage: null,
           resumeCoverage: null,
+          detectedJobKeywords: 0,
+          detectedResumeKeywords: 0,
+          basis: KEYWORD_COVERAGE_BASIS,
           presentOnResume: [],
           missingFromResume: [],
           presentInJob: [],
@@ -179,7 +186,7 @@ describe('MatchMetrics', () => {
       />
     );
 
-    expect(html).toContain('No distinct keywords in the job description.');
+    expect(html).toContain('No distinct keywords detected in the job description.');
     expect(html).toContain('The recruiter read did not come back.');
   });
 });

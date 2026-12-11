@@ -957,7 +957,13 @@ describe('drift report integration', { timeout: 30_000 }, () => {
       // claimed by `ai-connector-mcp`, and the durable limiter's Postgres
       // concurrency suite, claimed by `resume-agent` because the limiter is
       // that feature's code even though the connector also calls it.
-      mapped: 123,
+      // 124 since Phase 3 added `__tests__/keyword-role-benchmark.test.ts`,
+      // claimed by `resume-agent`: it pins what the agent's keyword and role
+      // evaluators report, and that the dashboard's keyword reader agrees
+      // with them. `unlisted` holding at 2 and `stale` at [] is the assertion
+      // that matters — the benchmark imports the modules it covers, so the
+      // graph links it rather than leaving a declared-but-unlinked entry.
+      mapped: 124,
       // 2 since Phase 2A: `__tests__/agents/runtime.test.ts` and
       // `__tests__/agents/delegation.test.ts`, both of which test the shared
       // lib/agents runtime that no feature claims. Deliberately unlisted —

@@ -198,15 +198,18 @@ export function evaluateJobKeywords(
 ): JobKeywordCheck | null {
   if (!isScorableJob(jobDescription)) return null;
   const match = matchKeywords(resumeText(facts), jobDescription ?? '');
-  const total = match.presentOnResume.length + match.missingFromResume.length;
+  const total = match.detectedJobKeywords;
   return {
     coverage: match.jobCoverage,
     onResume: match.presentOnResume,
     missing: match.missingFromResume,
+    // "detected" is load-bearing: the denominator is what this code found in
+    // the posting, not what the posting asks for, and the sentence has to say
+    // so or the percentage reads as a verdict on the whole posting.
     summary:
       total === 0
-        ? 'No distinct keywords in this posting.'
-        : `${match.presentOnResume.length} of ${plural(total, 'job keyword')} are on your resume.`,
+        ? 'No distinct keywords detected in this posting.'
+        : `${match.presentOnResume.length} of ${plural(total, 'detected job keyword')} are on your resume.`,
   };
 }
 

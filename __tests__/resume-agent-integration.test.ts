@@ -281,9 +281,9 @@ describe('Resume Agent — job-description mode', () => {
     expect(output.jdMatch!.matchedSkills).toContain('TypeScript');
 
     // The three-way keyword split survived into the output.
-    expect(output.keywords!.matchedInSkills).toContain('typescript');
-    expect(output.keywords!.presentButNotListedAsSkill).toContain('kubernetes');
-    expect(output.keywords!.absentFromResume).toContain('terraform');
+    expect(output.keywords!.matchedInSkills).toContain('TypeScript');
+    expect(output.keywords!.presentButNotListedAsSkill).toContain('Kubernetes');
+    expect(output.keywords!.absentFromResume).toContain('Terraform');
 
     expect(output.recommendations).toEqual([
       'Add Terraform to the skills section if you have used it.',

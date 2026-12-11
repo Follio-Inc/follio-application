@@ -178,7 +178,13 @@ export function tokenize(text: string): string[] {
   const parts = normalized.split(' ').filter(Boolean);
   const out: string[] = [];
 
-  for (const part of parts) {
+  for (const raw of parts) {
+    // `normalizeToken` keeps dots so that Node.js and .NET survive, which also
+    // leaves the full stop on the last word of every sentence. Only the
+    // trailing dots come off: a leading dot is part of ".net", and an internal
+    // one is part of "node.js", but a closing one is punctuation. Without
+    // this, "francisco." reads as a dotted technical term downstream.
+    const part = raw.replace(/\.+$/, '') || raw;
     if (part.length < 2) continue;
     if (STOPWORDS.has(part)) continue;
     // Drop pure numbers unless they look like versions (kept via earlier normalize)

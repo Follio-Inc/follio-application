@@ -500,23 +500,96 @@ function normalizeRoleKey(raw: string): string {
 }
 
 /**
+ * Words that say how senior a title is, not what the occupation is.
+ *
+ * Leading words only. "Lead" is here because "Lead Software Engineer" is a
+ * Software Engineer; "Engineering Manager" is deliberately NOT reachable this
+ * way, because manager is the occupation, not a level.
+ */
+const SENIORITY_PREFIXES = new Set([
+  'junior',
+  'jr',
+  'entry',
+  'entry level',
+  'associate',
+  'mid',
+  'mid level',
+  'intermediate',
+  'senior',
+  'sr',
+  'staff',
+  'principal',
+  'lead',
+  'distinguished',
+]);
+
+/** Trailing level markers: "II", "III", "3", "L4". */
+const SENIORITY_SUFFIX = /^(?:[ivx]{1,4}|\d{1,2}|l\d{1,2})$/;
+
+/**
+ * Strip leading seniority words and a trailing level marker from a title.
+ *
+ * Only the modifiers come off. What remains must still match a profile
+ * **exactly**, so this widens recognition of levels without loosening the rule
+ * that an unrecognized occupation stays unrecognized: "Senior Veterinary
+ * Surgeon" becomes "veterinary surgeon" and still resolves to null.
+ */
+function stripSeniority(key: string): string {
+  let words = key.split(' ').filter(Boolean);
+
+  while (words.length > 1) {
+    const first = words[0] ?? '';
+    const firstTwo = words.slice(0, 2).join(' ');
+    if (words.length > 2 && SENIORITY_PREFIXES.has(firstTwo)) {
+      words = words.slice(2);
+      continue;
+    }
+    if (SENIORITY_PREFIXES.has(first)) {
+      words = words.slice(1);
+      continue;
+    }
+    break;
+  }
+
+  while (words.length > 1 && SENIORITY_SUFFIX.test(words[words.length - 1] ?? '')) {
+    words = words.slice(0, -1);
+  }
+
+  return words.join(' ');
+}
+
+function matchExact(key: string): RoleProfile | null {
+  for (const role of ROLE_PROFILE_LIST) {
+    if (normalizeRoleKey(role.id) === key) return role;
+    if (normalizeRoleKey(role.label) === key) return role;
+    if (role.aliases.some((alias) => normalizeRoleKey(alias) === key)) return role;
+  }
+  return null;
+}
+
+/**
  * Resolve free text or an id to a supported role profile.
+ *
+ * Matching is exact on the id, the label and the declared aliases. A title
+ * that only differs by seniority ("Senior Software Engineer", "Software
+ * Engineer II") resolves to the same profile, because the role family is the
+ * same and the profile describes the family, not a level.
  *
  * Returns null rather than guessing: an unrecognized role must surface to the
  * user as "not supported", never as a silently substituted different role.
+ * Nothing here does fuzzy or partial matching, so two different occupations
+ * that share a word are never collapsed into one.
  */
 export function resolveRoleProfile(raw: string | null | undefined): RoleProfile | null {
   if (!raw) return null;
   const key = normalizeRoleKey(raw);
   if (!key) return null;
 
-  for (const role of ROLE_PROFILE_LIST) {
-    if (normalizeRoleKey(role.id) === key) return role;
-    if (normalizeRoleKey(role.label) === key) return role;
-    if (role.aliases.some((alias) => normalizeRoleKey(alias) === key)) return role;
-  }
+  const exact = matchExact(key);
+  if (exact) return exact;
 
-  return null;
+  const stripped = stripSeniority(key);
+  return stripped && stripped !== key ? matchExact(stripped) : null;
 }
 
 export function isSupportedRole(raw: string | null | undefined): boolean {

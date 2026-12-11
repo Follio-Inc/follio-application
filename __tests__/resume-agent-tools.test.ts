@@ -219,16 +219,16 @@ describe('find_missing_keywords', () => {
     };
 
     // Listed in the skills section.
-    expect(result.matchedInSkills).toContain('typescript');
+    expect(result.matchedInSkills).toContain('TypeScript');
 
     // Written in a bullet / project, but not listed as a skill. This is the
     // distinction the deterministic matcher alone does not make.
-    expect(result.presentButNotListedAsSkill).toContain('kubernetes');
-    expect(result.presentButNotListedAsSkill).toContain('docker');
+    expect(result.presentButNotListedAsSkill).toContain('Kubernetes');
+    expect(result.presentButNotListedAsSkill).toContain('Docker');
 
     // In the posting, nowhere in the resume.
-    expect(result.absentFromResume).toContain('terraform');
-    expect(result.absentFromResume).toContain('graphql');
+    expect(result.absentFromResume).toContain('Terraform');
+    expect(result.absentFromResume).toContain('GraphQL');
 
     // A keyword must land in exactly one bucket.
     const all = [

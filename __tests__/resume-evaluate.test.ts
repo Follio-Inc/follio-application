@@ -203,7 +203,7 @@ describe('evaluateJobKeywords', () => {
     const check = evaluateJobKeywords(facts, job);
     expect(check?.onResume).toEqual(expect.arrayContaining(['Python', 'PostgreSQL']));
     expect(check?.missing).toEqual(expect.arrayContaining(['Kubernetes', 'GraphQL']));
-    expect(check?.summary).toMatch(/^\d+ of \d+ job keywords are on your resume\.$/);
+    expect(check?.summary).toMatch(/^\d+ of \d+ detected job keywords are on your resume\.$/);
   });
 });
 

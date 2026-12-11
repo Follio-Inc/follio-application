@@ -22,7 +22,18 @@ export const ALIAS_GROUPS: readonly (readonly string[])[] = [
   ['dotnet'],
   ['csharp'],
   ['api', 'apis'],
+  ['golang', 'go'],
 ];
+
+/**
+ * Terms whose lower-case spelling is an ordinary English word, so they only
+ * count when the posting capitalizes them.
+ *
+ * "Go" the language versus "go" the verb is the whole reason this exists:
+ * without the guard, adding Go to the alias groups would turn every "go live"
+ * into a programming-language requirement.
+ */
+export const CASE_SENSITIVE_TERMS: ReadonlySet<string> = new Set(['go']);
 
 export const KEYWORD_PHRASES: readonly string[] = [
   'a b testing',
@@ -221,6 +232,101 @@ export const SHORT_ACRONYMS: ReadonlySet<string> = new Set([
   'TS',
   'UI',
   'UX',
+]);
+
+/**
+ * Phrases a posting uses to introduce a technology it wants.
+ *
+ * Used by the named-technology rule to accept a capitalized word the lexicon
+ * has never heard of. Matched on folded tokens, so "Experience with" and
+ * "experience with" are the same cue.
+ */
+export const TECHNOLOGY_CUES: readonly string[] = [
+  'experience with',
+  'experience in',
+  'experience using',
+  'familiarity with',
+  'proficiency with',
+  'proficiency in',
+  'expertise in',
+  'expertise with',
+  'knowledge of',
+  'working knowledge of',
+  'hands on with',
+  'such as',
+  'exposure to',
+  'background in',
+];
+
+/**
+ * Capitalized words that are not technical skills.
+ *
+ * This is NOT a list of technologies — the point of the named-technology rule
+ * is that it works on terms nobody listed anywhere. It is the opposite: the
+ * recurring capitalized nouns in job postings that would otherwise be mistaken
+ * for products. Months and weekdays, the legal tails of company names, and the
+ * headings postings are built from.
+ */
+export const NON_TECHNICAL_CAPITALS: ReadonlySet<string> = new Set([
+  // Months and weekdays.
+  'january',
+  'february',
+  'march',
+  'april',
+  'may',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+  'sunday',
+  // The legal tail of a company name. A capitalized word immediately before
+  // one of these is part of a company name, not a product.
+  'inc',
+  'llc',
+  'ltd',
+  'limited',
+  'corporation',
+  'corp',
+  'company',
+  'holdings',
+  'group',
+  'partners',
+  'traders',
+  'ventures',
+  // Posting furniture.
+  'about',
+  'overview',
+  'summary',
+  'mission',
+  'vision',
+  'values',
+  'perks',
+  'location',
+  'remote',
+  'hybrid',
+  'onsite',
+  'office',
+  'headquarters',
+  'interviews',
+  'interview',
+  'recruiter',
+  'hiring',
+  'offer',
+  'compensation',
+  'equity',
+  'bonus',
+  'visa',
+  'sponsorship',
+  'relocation',
 ]);
 
 export const ACRONYM_DENY: ReadonlySet<string> = new Set([

@@ -577,6 +577,12 @@ export const COVERAGE_MAP: PlatformFeature[] = [
       // the connector because the limiter is this feature's code; it runs only
       // against a loopback database and skips otherwise.
       '__tests__/integration/agent-rate-limit.pg.test.ts',
+      // Phase 3's keyword and role benchmark. Listed here rather than under
+      // `jd-match` because the behaviour it pins is this feature's: what
+      // `find_missing_keywords` and `evaluate_against_role` report, and that
+      // the dashboard's keyword reader and the agent's agree. It carries the
+      // pre-Phase-3 baselines with it, so a regression names the case.
+      '__tests__/keyword-role-benchmark.test.ts',
     ],
     pathways: [],
     notes:

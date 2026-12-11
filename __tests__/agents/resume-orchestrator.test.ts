@@ -413,9 +413,9 @@ describe('job-description mode', () => {
     expect(matching.jdMatch!.matchedSkills).toContain('TypeScript');
 
     // Phase 1's three-way keyword split survives into the orchestrated report.
-    expect(matching.keywords!.matchedInSkills).toContain('typescript');
-    expect(matching.keywords!.presentButNotListedAsSkill).toContain('kubernetes');
-    expect(matching.keywords!.absentFromResume).toContain('terraform');
+    expect(matching.keywords!.matchedInSkills).toContain('TypeScript');
+    expect(matching.keywords!.presentButNotListedAsSkill).toContain('Kubernetes');
+    expect(matching.keywords!.absentFromResume).toContain('Terraform');
     expect(matching.keywords!.interpretation).toMatch(/not evidence the user lacks/i);
   });
 
@@ -800,7 +800,7 @@ describe('specialists are independently runnable', () => {
     expect(run.status).toBe('succeeded');
     expect(agentsThatRan()).toEqual([MATCHING]);
     expect(output.jdMatch!.score).not.toBe(99);
-    expect(output.keywords!.absentFromResume).toContain('terraform');
+    expect(output.keywords!.absentFromResume).toContain('Terraform');
   });
 });
 
@@ -865,8 +865,15 @@ describe('a revision round that produces nothing', () => {
    */
   function reportCtx(options: {
     publishedProposals: ReturnType<typeof proposal>[];
-    remembered?: { proposals: ReturnType<typeof proposal>[] };
+    publishedRound?: number;
+    remembered?: { proposals: ReturnType<typeof proposal>[]; revisionRound?: number };
     verdictStatus?: string;
+    /** Verdicts to publish, when the single default one will not do. */
+    verdicts?: Array<{ proposalId: string; status: string }>;
+    /** The round the verifier says it judged. Defaults to 0. */
+    verificationRound?: number;
+    /** Nothing on the verification blackboard at all. */
+    noVerification?: boolean;
   }) {
     const memory = new Map<string, unknown>([
       ['__input', { resumeId: 'resume_1', mode: 'general', rewrite: true }],
@@ -879,7 +886,7 @@ describe('a revision round that produces nothing', () => {
       'resume-rewrite:proposals': {
         resumeId: 'resume_1',
         context: 'general',
-        revisionRound: 1,
+        revisionRound: options.publishedRound ?? 1,
         rationale: 'r',
         proposals: options.publishedProposals,
         openQuestions: [],
@@ -888,18 +895,17 @@ describe('a revision round that produces nothing', () => {
       },
       'resume-verification:verdicts': {
         resumeId: 'resume_1',
-        revisionRound: 0,
+        revisionRound: options.verificationRound ?? 0,
         summary: 'Checked.',
-        verdicts: [
-          {
-            proposalId: 'p1',
-            status: options.verdictStatus ?? 'approved',
-            reason: 'Supported by the resume.',
-            questionableClaims: [],
-            requiredRevisions: [],
-            decidedBy: 'deterministic+review',
-          },
-        ],
+        verdicts: (
+          options.verdicts ?? [{ proposalId: 'p1', status: options.verdictStatus ?? 'approved' }]
+        ).map((verdict) => ({
+          ...verdict,
+          reason: 'Supported by the resume.',
+          questionableClaims: [],
+          requiredRevisions: [],
+          decidedBy: 'deterministic+review',
+        })),
         approvedCount: 1,
         revisionRequiredCount: 0,
         rejectedCount: 0,
@@ -908,6 +914,8 @@ describe('a revision round that produces nothing', () => {
         basis: 'computed',
       },
     };
+
+    if (options.noVerification) delete shared['resume-verification:verdicts'];
 
     return {
       memory: {
@@ -994,5 +1002,139 @@ describe('a revision round that produces nothing', () => {
 
     expect(result.rewrite?.proposals.map((p) => p.proposalId)).toEqual(['p1']);
     expect(result.limitations.some((note) => /last revision round/i.test(note))).toBe(false);
+  });
+  // ── Phase 3: the retained proposals keep their own verdicts ──
+  //
+  // A proposal id is derived from the resume element it targets, so the same
+  // bullet rewritten twice carries the same id with different text. These
+  // cases pin what that must not be allowed to cause.
+
+  it('does not pair a round with verdicts the verifier passed on another round', async () => {
+    const result = (await submitOrchestratedReportTool.execute(
+      REPORT_INPUT,
+      reportCtx({
+        publishedProposals: [proposal('p1')],
+        publishedRound: 2,
+        // The verifier last ran on round 0 and approved the round-0 wording of
+        // the same element. That approval says nothing about round 2.
+        verificationRound: 0,
+        verdictStatus: 'approved',
+      })
+    )) as {
+      rewrite?: {
+        status: string;
+        verifiedCount: number;
+        proposals: Array<{ verified: boolean; verification?: unknown }>;
+      };
+    };
+
+    expect(result.rewrite?.proposals[0]?.verification).toBeUndefined();
+    expect(result.rewrite?.proposals[0]?.verified).toBe(false);
+    expect(result.rewrite?.verifiedCount).toBe(0);
+    expect(result.rewrite?.status).toBe('unverified');
+  });
+
+  it('pairs them when the verifier judged that very round', async () => {
+    const result = (await submitOrchestratedReportTool.execute(
+      REPORT_INPUT,
+      reportCtx({
+        publishedProposals: [proposal('p1')],
+        publishedRound: 2,
+        verificationRound: 2,
+        verdictStatus: 'approved',
+      })
+    )) as { rewrite?: { status: string; verifiedCount: number } };
+
+    expect(result.rewrite?.verifiedCount).toBe(1);
+    expect(result.rewrite?.status).toBe('complete');
+  });
+
+  it('keeps a partly accepted second round rather than falling back past it', async () => {
+    const result = (await submitOrchestratedReportTool.execute(
+      REPORT_INPUT,
+      reportCtx({
+        // Round 2 accepted one of the two it tried.
+        publishedProposals: [proposal('p1')],
+        publishedRound: 2,
+        verificationRound: 2,
+        verdicts: [
+          { proposalId: 'p1', status: 'approved' },
+          { proposalId: 'p2', status: 'rejected' },
+        ],
+        remembered: { proposals: [proposal('p_old')], revisionRound: 1 },
+      })
+    )) as { rewrite?: { proposals: Array<{ proposalId: string }>; verifiedCount: number } };
+
+    // A round that produced something is the latest state. The earlier round
+    // is not merged in alongside it.
+    expect(result.rewrite?.proposals.map((item) => item.proposalId)).toEqual(['p1']);
+    expect(result.rewrite?.verifiedCount).toBe(1);
+  });
+
+  it('restores an earlier round whose proposals were rejected, still rejected', async () => {
+    const result = (await submitOrchestratedReportTool.execute(
+      REPORT_INPUT,
+      reportCtx({
+        publishedProposals: [],
+        remembered: { proposals: [proposal('p1')] },
+        verdictStatus: 'rejected',
+      })
+    )) as {
+      rewrite?: {
+        status: string;
+        verifiedCount: number;
+        proposals: Array<{ verified: boolean; verification?: { status: string } }>;
+      };
+    };
+
+    // Restored, visible, and carrying the verdict it was given. Restoring is
+    // not re-judging: a rejected proposal comes back rejected.
+    expect(result.rewrite?.proposals).toHaveLength(1);
+    expect(result.rewrite?.proposals[0]?.verification?.status).toBe('rejected');
+    expect(result.rewrite?.proposals[0]?.verified).toBe(false);
+    expect(result.rewrite?.verifiedCount).toBe(0);
+  });
+
+  it('restores an earlier round that was never verified, still unverified', async () => {
+    const result = (await submitOrchestratedReportTool.execute(
+      REPORT_INPUT,
+      reportCtx({
+        publishedProposals: [],
+        remembered: { proposals: [proposal('p1')] },
+        // Verification never ran — delegation refused, cancelled, or out of
+        // budget. The fallback must not invent a verdict to fill the gap.
+        noVerification: true,
+      })
+    )) as {
+      rewrite?: {
+        status: string;
+        verifiedCount: number;
+        proposals: Array<{ verified: boolean; verification?: unknown }>;
+      };
+    };
+
+    expect(result.rewrite?.proposals).toHaveLength(1);
+    expect(result.rewrite?.proposals[0]?.verification).toBeUndefined();
+    expect(result.rewrite?.proposals[0]?.verified).toBe(false);
+    expect(result.rewrite?.verifiedCount).toBe(0);
+    expect(result.rewrite?.status).toBe('unverified');
+  });
+
+  it('gives a restored proposal no verdict when the ids no longer line up', async () => {
+    const result = (await submitOrchestratedReportTool.execute(
+      REPORT_INPUT,
+      reportCtx({
+        publishedProposals: [],
+        // The round being restored targeted a different element than the one
+        // the verifier ruled on.
+        remembered: { proposals: [proposal('p_other')] },
+        verdicts: [{ proposalId: 'p1', status: 'approved' }],
+      })
+    )) as {
+      rewrite?: { verifiedCount: number; proposals: Array<{ verified: boolean }> };
+    };
+
+    expect(result.rewrite?.proposals[0]?.verified).toBe(false);
+    expect(result.rewrite?.verifiedCount).toBe(0);
   });
 });

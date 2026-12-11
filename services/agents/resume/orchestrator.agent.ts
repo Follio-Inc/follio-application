@@ -666,13 +666,37 @@ const REWRITE_BASIS =
   'None has been applied: the resume is exactly as the user left it, and an approved proposal ' +
   'is a suggestion awaiting their decision, not a change.';
 
-/** Pair each proposal with its verdict, in code, by id. */
+/**
+ * Pair each proposal with its verdict, in code, by id — and only when the
+ * verdict was passed on the same rewrite round.
+ *
+ * The round check is not belt and braces. A proposal's id is derived from the
+ * resume element it targets (`proposalIdForTarget`), so round 1's rewrite of
+ * a bullet and round 2's rewrite of the same bullet carry the *same* id with
+ * different text. Pairing on the id alone would let a verdict passed on the
+ * round-1 wording attach to the round-2 wording the verifier never saw — and
+ * if that stale verdict were `approved`, text nobody checked would be marked
+ * verified. Rounds are stamped on both outputs by the agents themselves, so
+ * comparing them is exact rather than heuristic.
+ *
+ * When they disagree, the proposal comes back with no verdict at all. That is
+ * the safe direction: no verdict means `verified: false`, which the report
+ * reads as unverified rather than as approved.
+ */
 function reviewProposals(
   rewrite: RewriteAgentOutput | undefined,
   verification: VerificationAgentOutput | undefined
 ) {
+  const sameRound =
+    verification !== undefined &&
+    rewrite !== undefined &&
+    (verification.revisionRound ?? 0) === (rewrite.revisionRound ?? 0);
+
   const verdicts = new Map(
-    (verification?.verdicts ?? []).map((verdict) => [verdict.proposalId, verdict])
+    (sameRound ? (verification?.verdicts ?? []) : []).map((verdict) => [
+      verdict.proposalId,
+      verdict,
+    ])
   );
 
   return (rewrite?.proposals ?? []).map((proposal) => {
