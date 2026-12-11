@@ -38,11 +38,12 @@
 
 import { AnimatePresence, motion } from 'framer-motion';
 import { ChevronDown, FileSearch, FileText, Sparkles, Tags, Target, Wand2 } from 'lucide-react';
-import { useRouter } from 'next/navigation';
-import { useCallback, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { AnalyzeResumeDialog } from '@/app/(dashboard)/resumes/analyze-resume-dialog';
 import { notifyProfileUpdated } from '@/lib/events';
+import { REVIEW_BATCH_PARAM } from '@/lib/resume-proposals/review-link';
 import { cn } from '@/lib/utils';
 
 import {
@@ -122,6 +123,35 @@ export function AiResumeAssistant() {
     if (!resumeId) return;
     setRewritingResume({ id: resumeId, title: resumeTitle || 'Untitled resume' });
   };
+
+  /**
+   * `/builder?proposals=<batchId>` — the review link an MCP rewrite hands the
+   * user. It opens the rewrite dialog on that batch instead of the generate
+   * pane.
+   *
+   * Still costs nothing: opening the dialog runs no model, and the batch is
+   * read from storage through the ownership-scoped endpoint, so a link to a
+   * batch that is not this user's (or not this resume's) shows the ordinary
+   * not-found message. The param is consumed once and stripped from the URL,
+   * the same way `import-suggestion-dialog` consumes `?new=1`, so a refresh
+   * does not reopen it.
+   */
+  const searchParams = useSearchParams();
+  const linkedBatchId = searchParams.get(REVIEW_BATCH_PARAM);
+  const [reviewBatchId, setReviewBatchId] = useState<string | null>(null);
+  const consumedLink = useRef(false);
+
+  useEffect(() => {
+    if (!linkedBatchId || !resumeId || consumedLink.current) return;
+    consumedLink.current = true;
+
+    const url = new URL(window.location.href);
+    url.searchParams.delete(REVIEW_BATCH_PARAM);
+    window.history.replaceState({}, '', url.pathname + url.search);
+
+    setReviewBatchId(linkedBatchId);
+    setRewritingResume({ id: resumeId, title: resumeTitle || 'Untitled resume' });
+  }, [linkedBatchId, resumeId, resumeTitle]);
 
   /**
    * Asked before every apply.
@@ -289,8 +319,12 @@ export function AiResumeAssistant() {
 
       <RewriteProposalsDialog
         resume={rewritingResume}
+        initialBatchId={reviewBatchId}
         onOpenChange={(open) => {
-          if (!open) setRewritingResume(null);
+          if (!open) {
+            setRewritingResume(null);
+            setReviewBatchId(null);
+          }
         }}
         onBeforeApply={guardApply}
         // Held across the request so the Save button cannot start a write of

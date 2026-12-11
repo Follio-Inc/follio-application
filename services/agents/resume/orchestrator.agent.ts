@@ -137,6 +137,12 @@ const DELEGATION_CALL_LIMITS: Record<string, number> = {
 /** Run-memory key holding how often each delegation tool has been called. */
 const MEMORY_DELEGATION_CALLS = 'delegationCalls';
 
+/**
+ * Run-memory key holding the last rewrite round that actually produced
+ * proposals. See `keepsEarlierProposals`.
+ */
+const MEMORY_LAST_NONEMPTY_REWRITE = 'lastNonEmptyRewrite';
+
 // ── Result schema ───────────────────────────────────────────────────────────
 
 /** One proposal as the user will see it: the edit, plus what verification said. */
@@ -258,6 +264,44 @@ function boundedDelegation(tool: AgentTool, max: number): AgentTool {
       }
 
       ctx.memory.set(MEMORY_DELEGATION_CALLS, { ...counts, [tool.name]: used + 1 });
+      return tool.execute(input, ctx);
+    },
+  };
+}
+
+/**
+ * Keep the last rewrite round that produced something, so an empty revision
+ * round cannot erase it.
+ *
+ * `delegate_rewrite` publishes the child's output over the blackboard key the
+ * final report is assembled from. A revision round whose every proposal is
+ * refused by the deterministic guards still returns normally — with an empty
+ * proposal list — and that empty list replaced a round which had both
+ * proposals and verification verdicts. The report then saw nothing to review
+ * and classified the whole run `failed`.
+ *
+ * Observed on one live run: the first round proposed and was verified, the
+ * second had all six proposals refused for claiming unsupported outcomes, and
+ * the run reported FAILED with zero proposals after 70.8s — while every
+ * AgentRun in the tree reported success, because each one had in fact
+ * succeeded at what it was asked to do.
+ *
+ * This stashes the round before each delegation rather than blocking the
+ * publish, so the guards, the ledger and the child's own output are all
+ * untouched. It approves nothing: restored proposals carry the verdicts they
+ * already had, and only an `approved` verdict ever marks one verified.
+ */
+function keepsEarlierProposals(tool: AgentTool): AgentTool {
+  return {
+    ...tool,
+    execute: async (input: unknown, ctx: AgentToolContext) => {
+      const current = ctx.shared?.getFrom<RewriteAgentOutput>(
+        'resume-rewrite',
+        SHARED_PROPOSALS_KEY
+      );
+      if ((current?.proposals ?? []).length > 0) {
+        ctx.memory.set(MEMORY_LAST_NONEMPTY_REWRITE, current);
+      }
       return tool.execute(input, ctx);
     },
   };
@@ -485,68 +529,70 @@ function priorVerdictsFor(verification: VerificationAgentOutput | undefined): {
 const delegateRewriteTool = requiresRewriteAuthorization(
   requiresAnalysisFindings(
     requiresVerificationBeforeRevision(
-      boundedDelegation(
-        agentAsTool({
-          agent: rewriteAgent,
-          name: 'delegate_rewrite',
-          description:
-            'Hand the resume to the Resume Rewrite Agent, which proposes stronger wording for ' +
-            'specific bullets, highlights and the summary, grounded in the analysis findings. ' +
-            'It proposes only — nothing is applied. Call it again after verification only when ' +
-            'the verifier asked for revisions; the feedback is passed to it automatically.',
-          inputSchema: z.object({
-            focus: z
-              .string()
-              .optional()
-              .describe('What the rewrite should concentrate on, in your words. Optional.'),
-          }),
-          buildInput: (args, trusted) => {
-            const jd = trusted.meta[JOB_DESCRIPTION_META_KEY];
-            const role = trusted.meta[TARGET_ROLE_META_KEY];
+      keepsEarlierProposals(
+        boundedDelegation(
+          agentAsTool({
+            agent: rewriteAgent,
+            name: 'delegate_rewrite',
+            description:
+              'Hand the resume to the Resume Rewrite Agent, which proposes stronger wording for ' +
+              'specific bullets, highlights and the summary, grounded in the analysis findings. ' +
+              'It proposes only — nothing is applied. Call it again after verification only when ' +
+              'the verifier asked for revisions; the feedback is passed to it automatically.',
+            inputSchema: z.object({
+              focus: z
+                .string()
+                .optional()
+                .describe('What the rewrite should concentrate on, in your words. Optional.'),
+            }),
+            buildInput: (args, trusted) => {
+              const jd = trusted.meta[JOB_DESCRIPTION_META_KEY];
+              const role = trusted.meta[TARGET_ROLE_META_KEY];
 
-            // Revision feedback comes off the blackboard, where the verifier
-            // published it — not from the model's retelling of what it said.
-            const verification = trusted.shared?.getFrom<VerificationAgentOutput>(
-              'resume-verification',
-              SHARED_VERDICTS_KEY
-            );
-            const prior = priorVerdictsFor(verification);
+              // Revision feedback comes off the blackboard, where the verifier
+              // published it — not from the model's retelling of what it said.
+              const verification = trusted.shared?.getFrom<VerificationAgentOutput>(
+                'resume-verification',
+                SHARED_VERDICTS_KEY
+              );
+              const prior = priorVerdictsFor(verification);
 
-            return {
-              resumeId: trusted.resumeId ?? '',
-              context: rewriteContextFromMeta(trusted.meta),
-              jobDescriptionLength: typeof jd === 'string' ? jd.length : undefined,
-              targetRole: typeof role === 'string' ? role : undefined,
-              focus: args.focus,
-              revisionRound: prior.round,
-              priorVerdicts: prior.verdicts,
-            };
-          },
-          budget: REWRITE_AGENT_BUDGET,
-          publishAs: SHARED_PROPOSALS_KEY,
-          // A compact view. The full proposals are read off the blackboard by
-          // the result tool, so there is no reason to spend the orchestrator's
-          // context on every original and replacement string — and no way for
-          // it to garble one on the way through.
-          summarize: (output, run) => ({
-            _agent: 'resume-rewrite',
-            _runId: run.id,
-            revisionRound: output.revisionRound,
-            proposalCount: output.proposals.length,
-            proposals: output.proposals.map((proposal) => ({
-              proposalId: proposal.proposalId,
-              label: proposal.label,
-              section: proposal.section,
-              explanation: proposal.explanation,
-              hasUncertainties: proposal.uncertainties.length > 0,
-            })),
-            openQuestions: output.openQuestions,
-            rationale: output.rationale,
-            limitations: output.limitations,
-            next: 'Proposals are unverified. Delegate verification before treating any as usable.',
+              return {
+                resumeId: trusted.resumeId ?? '',
+                context: rewriteContextFromMeta(trusted.meta),
+                jobDescriptionLength: typeof jd === 'string' ? jd.length : undefined,
+                targetRole: typeof role === 'string' ? role : undefined,
+                focus: args.focus,
+                revisionRound: prior.round,
+                priorVerdicts: prior.verdicts,
+              };
+            },
+            budget: REWRITE_AGENT_BUDGET,
+            publishAs: SHARED_PROPOSALS_KEY,
+            // A compact view. The full proposals are read off the blackboard by
+            // the result tool, so there is no reason to spend the orchestrator's
+            // context on every original and replacement string — and no way for
+            // it to garble one on the way through.
+            summarize: (output, run) => ({
+              _agent: 'resume-rewrite',
+              _runId: run.id,
+              revisionRound: output.revisionRound,
+              proposalCount: output.proposals.length,
+              proposals: output.proposals.map((proposal) => ({
+                proposalId: proposal.proposalId,
+                label: proposal.label,
+                section: proposal.section,
+                explanation: proposal.explanation,
+                hasUncertainties: proposal.uncertainties.length > 0,
+              })),
+              openQuestions: output.openQuestions,
+              rationale: output.rationale,
+              limitations: output.limitations,
+              next: 'Proposals are unverified. Delegate verification before treating any as usable.',
+            }),
           }),
-        }),
-        DELEGATION_CALL_LIMITS.delegate_rewrite
+          DELEGATION_CALL_LIMITS.delegate_rewrite
+        )
       )
     )
   )
@@ -677,7 +723,20 @@ export const submitOrchestratedReportTool = defineTool({
       'resume-jd-match',
       SHARED_MATCHING_KEY
     );
-    const rewrite = ctx.shared?.getFrom<RewriteAgentOutput>('resume-rewrite', SHARED_PROPOSALS_KEY);
+    // The latest rewrite round, or — when that round produced nothing — the
+    // last one that did. An empty revision round means the guards refused
+    // everything it tried, which is not a reason to throw away the round
+    // before it or the verdicts already passed on it. See
+    // `keepsEarlierProposals`.
+    const publishedRewrite = ctx.shared?.getFrom<RewriteAgentOutput>(
+      'resume-rewrite',
+      SHARED_PROPOSALS_KEY
+    );
+    const earlierRewrite = ctx.memory.get<RewriteAgentOutput>(MEMORY_LAST_NONEMPTY_REWRITE);
+    const revisionRoundWasEmpty =
+      (publishedRewrite?.proposals ?? []).length === 0 &&
+      (earlierRewrite?.proposals ?? []).length > 0;
+    const rewrite = revisionRoundWasEmpty ? earlierRewrite : publishedRewrite;
     const verification = ctx.shared?.getFrom<VerificationAgentOutput>(
       'resume-verification',
       SHARED_VERDICTS_KEY
@@ -763,6 +822,13 @@ export const submitOrchestratedReportTool = defineTool({
         notes.push(
           'Rewriting was requested but no proposals survived the checks, so nothing is offered ' +
             'here. Nothing was changed.'
+        );
+      }
+      if (revisionRoundWasEmpty) {
+        notes.push(
+          'The last revision round produced no usable proposals — every attempt claimed ' +
+            'something the resume does not establish and was refused. The proposals below are ' +
+            'from the round before it, with the verdicts they were already given.'
         );
       }
       if (status === 'unverified') {

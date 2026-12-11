@@ -17,6 +17,7 @@ import { describe, expect, it } from 'vitest';
 import { buildApplyStatement, resolveApplyTarget } from '@/lib/resume-proposals/apply-target';
 import { transition, verificationStatusFromVerdict } from '@/lib/resume-proposals/state';
 import { buildGenerateRequest } from '@/lib/resume-proposals/client';
+import { builderReviewPath } from '@/lib/resume-proposals/review-link';
 
 import type { ProposalDecision, ProposalState } from '@prisma/client';
 
@@ -306,5 +307,124 @@ function readServiceSource(): string {
   const { readFileSync } = require('node:fs') as typeof import('node:fs');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const nodePath = require('node:path') as typeof import('node:path');
-  return readFileSync(nodePath.join(process.cwd(), 'services/resume-proposals.service.ts'), 'utf8');
+  // Git checks this file out with CRLF on Windows and LF elsewhere, so the
+  // assertions below are written with LF and the line endings are normalised
+  // here. This changes nothing they check: each one is about the *shape* of
+  // the code — which arguments a function takes, which columns a `where`
+  // carries — and none is about how a line happens to terminate.
+  return readFileSync(
+    nodePath.join(process.cwd(), 'services/resume-proposals.service.ts'),
+    'utf8'
+  ).replace(/\r\n/g, '\n');
+}
+
+// ============================================================================
+// F. THE BUILDER DEEP LINK
+// ============================================================================
+
+/**
+ * `propose_resume_rewrite` returns a URL that opens the Builder with one batch
+ * ready to review. A link that travels through a chat transcript is worth
+ * pinning down: what it carries, what it can reach, and what it costs to open.
+ *
+ * Cross-user and cross-resume access to a batch is covered against real
+ * PostgreSQL in `__tests__/integration/resume-proposals.pg.test.ts` ("hides
+ * another user's batch", "refuses a real proposal addressed through the wrong
+ * resume"). What those cannot see is the shape of the link and of the route
+ * that serves it, which is what this section checks.
+ */
+describe('the review link carries no authority', () => {
+  it('names a batch and nothing else', () => {
+    const path = builderReviewPath('cmxiq8ywr0004ejumzekvou3n');
+
+    expect(path).toBe('/builder?proposals=cmxiq8ywr0004ejumzekvou3n');
+    // No token, signature, user id or resume id rides along: possession of the
+    // link must not be worth anything on its own.
+    expect(path).not.toMatch(/token|sig|key|user|secret|jwt/i);
+    expect(path.split('?')[1]?.split('&')).toHaveLength(1);
+  });
+
+  it('cannot be made to smuggle extra parameters', () => {
+    // A batch id is model-adjacent data: it reaches this function from a tool
+    // result. One that tries to append a parameter must stay one value.
+    const path = builderReviewPath('abc&resume=someone-elses&admin=1');
+
+    expect(path.split('?')[1]?.split('&')).toHaveLength(1);
+    expect(path).toContain('%26resume%3Dsomeone-elses');
+    expect(path).not.toContain('?proposals=abc&resume=');
+  });
+
+  it('is relative, so it cannot point the user at another origin', () => {
+    expect(builderReviewPath('b1').startsWith('/builder?')).toBe(true);
+    expect(builderReviewPath('https://evil.example/x')).not.toMatch(/^https?:/);
+  });
+});
+
+describe('opening a batch from a link', () => {
+  const batchRoute = readSource('app/api/resumes/[resumeId]/rewrite-proposals/[batchId]/route.ts');
+  const authorize = readSource('app/api/resumes/[resumeId]/rewrite-proposals/authorize.ts');
+  const service = readServiceSource();
+
+  it('authorizes before it reads anything', () => {
+    const body = batchRoute.slice(batchRoute.indexOf('export async function GET'));
+    expect(body.indexOf('authorizeResume(resumeId)')).toBeLessThan(body.indexOf('loadBatch('));
+    expect(body).toContain('if (!authorized.ok) return authorized.response;');
+  });
+
+  it('refuses an archived resume the same as one that is not yours', () => {
+    expect(authorize).toMatch(/where: \{ id: resumeId, userId: user\.id, isArchived: false \}/);
+    // Both answer 404 on purpose — a 403 would confirm the id is real.
+    expect(authorize).toContain("{ error: 'Resume not found' }, { status: 404 }");
+  });
+
+  it('scopes the batch to the user and the resume, not to the id in the link', () => {
+    const body = service.slice(service.indexOf('export async function loadBatch'));
+    expect(body).toMatch(/where: \{ id: batchId, userId, profileId: resumeId \}/);
+  });
+
+  it('runs no model: opening a review costs nothing', () => {
+    // The regression this guards is a link that quietly re-runs the agents
+    // every time somebody opens it — billable, and a different answer each
+    // time than the one that was reviewed.
+    for (const source of [batchRoute, authorize]) {
+      expect(source).not.toMatch(/openai|anthropic|runResumeOrchestrator|runResumeAgent|runAgent/i);
+      expect(source).not.toMatch(/reserveAgentRun/);
+    }
+    const body = service.slice(service.indexOf('export async function loadBatch'));
+    const next = body.indexOf('export async function loadProposal');
+    expect(body.slice(0, next)).not.toMatch(/\.(create|update|updateMany|upsert|delete)\(/);
+  });
+});
+
+describe('approving and applying stay separate operations', () => {
+  const decision = readSource(
+    'app/api/resumes/[resumeId]/rewrite-proposals/[batchId]/proposals/[proposalId]/decision/route.ts'
+  );
+  const apply = readSource(
+    'app/api/resumes/[resumeId]/rewrite-proposals/[batchId]/proposals/[proposalId]/apply/route.ts'
+  );
+
+  it('are two endpoints, each authenticating for itself', () => {
+    // Following the link must not be able to stand in for either of them.
+    for (const source of [decision, apply]) {
+      expect(source).toContain('authorizeResume(resumeId)');
+      expect(source).toContain('if (!authorized.ok) return authorized.response;');
+    }
+    expect(decision).not.toContain('applyProposal(');
+  });
+
+  it('never applies as a side effect of recording a decision', () => {
+    const body = decision.slice(decision.indexOf('export async function'));
+    expect(body).not.toMatch(/\bapply\b/i);
+  });
+});
+
+function readSource(relativePath: string): string {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { readFileSync } = require('node:fs') as typeof import('node:fs');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const nodePath = require('node:path') as typeof import('node:path');
+  // Normalised for the same reason `readServiceSource` normalises: these
+  // assertions are about the shape of the code, not its line endings.
+  return readFileSync(nodePath.join(process.cwd(), relativePath), 'utf8').replace(/\r\n/g, '\n');
 }

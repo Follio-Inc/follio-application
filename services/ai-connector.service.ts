@@ -17,6 +17,11 @@ import {
   type ProposeSummaryInput,
 } from '@/lib/ai-connector/operations';
 import { toConnectorProfileView } from '@/lib/ai-connector/profile-view';
+import type {
+  AnalyzeResumeInput,
+  ListRewriteProposalsInput,
+  ProposeResumeRewriteInput,
+} from '@/lib/ai-connector/resume-analysis';
 import {
   applyMessage,
   selectForApply,
@@ -39,6 +44,7 @@ import { db } from '@/lib/db';
 import { interactiveTransactionOptions } from '@/lib/db-transaction';
 import { Errors } from '@/lib/errors';
 import { logger } from '@/lib/logger';
+import type { McpExecutionContext } from '@/lib/mcp/server';
 import { hasPlaceholder } from '@/lib/resume-edit/types';
 import {
   createResumeDownloadToken,
@@ -59,6 +65,11 @@ import { deleteResumes } from '@/services/resume-delete.service';
 import { renameResume } from '@/services/resume-rename.service';
 import { activateResume } from '@/services/resume-activate.service';
 import { createResume, type CreatedResume } from '@/services/resume-library.service';
+import {
+  listConnectorRewriteProposals,
+  runConnectorResumeAnalysis,
+  runConnectorResumeRewrite,
+} from '@/services/resume-analysis.service';
 
 const connectorLogger = logger.child({ source: 'ai-connector' });
 
@@ -804,4 +815,22 @@ export const aiConnectorHandlers = {
     undoResumeEditsForAssistant(ctx, input as ResumeEditSelectionInput & { resumeId: string }),
   listResumeEdits: (ctx: AssistantContext, input: unknown) =>
     listResumeEditsForAssistant(ctx, (input as ResumeToolInput).resumeId),
+  // Read-only resume analysis, run by the Resume Agents. `userId` comes from
+  // the connector token the route authenticated, never from the tool call.
+  // `exec.signal` is the MCP request's cancellation signal, threaded down from
+  // the tool dispatcher. Only the two agent tools take it; everything else here
+  // is a short database call.
+  analyzeResume: (ctx: { userId: string }, input: unknown, exec?: McpExecutionContext) =>
+    runConnectorResumeAnalysis(ctx.userId, input as AnalyzeResumeInput, {
+      signal: exec?.signal,
+    }),
+  // Generates and stores verified rewrite proposals. Writes to the proposal
+  // tables only — the resume itself is never touched here.
+  proposeResumeRewrite: (ctx: { userId: string }, input: unknown, exec?: McpExecutionContext) =>
+    runConnectorResumeRewrite(ctx.userId, input as ProposeResumeRewriteInput, {
+      signal: exec?.signal,
+    }),
+  // Reads stored proposals back. No model, no writes, nothing metered.
+  listRewriteProposals: (ctx: { userId: string }, input: unknown) =>
+    listConnectorRewriteProposals(ctx.userId, input as ListRewriteProposalsInput),
 };

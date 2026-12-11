@@ -42,33 +42,25 @@ import {
 } from '@/components/ui/select';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
+import {
+  apiModeFor,
+  KEYWORD_INSTRUCTION,
+  type AnalysisFocus,
+  type AnalysisMode,
+} from '@/lib/resume-analysis/focus';
 import { MIN_JD_CHARS } from '@/lib/resume-lens/validate-jd';
 import { ROLE_PROFILE_OPTIONS } from '@/lib/role-profiles/profiles';
 import { cn } from '@/lib/utils';
 
-/** What the API is asked for. Mirrors `RESUME_AGENT_MODES` on the agent. */
-type AnalysisMode = 'general' | 'jd' | 'role';
-
 /**
- * What the user picked in this dialog.
- *
- * 'keywords' is not a separate agent mode and deliberately not a separate
- * endpoint: it is a job-description run whose results are presented
- * keyword-first, steered by `instruction` so the agent prefers
- * `find_missing_keywords`. Adding an agent mode for it would duplicate the
- * JD path for a presentation difference.
+ * The focus/mode mapping and the keyword instruction now live in
+ * `@/lib/resume-analysis/focus`, so the MCP connector can run the same four
+ * focuses without copying them. Re-exported here because this module is still
+ * where the rest of the app imports them from, and so the behaviour below is
+ * unchanged.
  */
-export type AnalysisFocus = AnalysisMode | 'keywords';
-
-/** The agent mode a focus actually runs as. Exported so the wiring is testable. */
-export function apiModeFor(focus: AnalysisFocus): AnalysisMode {
-  return focus === 'keywords' ? 'jd' : focus;
-}
-
-/** Steer tool choice for the keyword-first view without hardcoding a chain. */
-const KEYWORD_INSTRUCTION =
-  'Focus on which keywords and skills from this job description are missing from the resume, ' +
-  'and which are present but not listed as skills.';
+export type { AnalysisFocus, AnalysisMode };
+export { apiModeFor };
 
 /** Mirrors `resumeAgentResultSchema` in services/agents/resume/resume.agent.ts. */
 interface ResumeAnalysis {

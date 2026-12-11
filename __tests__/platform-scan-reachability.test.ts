@@ -947,7 +947,17 @@ describe('drift report integration', { timeout: 30_000 }, () => {
       // features the import graph attributes them to. `unlisted` holding at 2
       // and `misattributed` at 0 is the assertion that matters: every one of
       // them is claimed, and claimed by the feature whose code it reaches.
-      mapped: 119,
+      // 120 since `analyze_resume` added `__tests__/mcp-analyze-resume.test.ts`,
+      // claimed by `ai-connector-mcp`: the tool, its dispatch and its gate are
+      // connector code, even though the run it starts belongs to the resume
+      // agents. `unlisted` holding at 2 is the assertion that matters.
+      // 121 since Phase 2A added `__tests__/mcp-propose-rewrite.test.ts`,
+      // claimed by the same `ai-connector-mcp` feature for the same reason.
+      // 123 since Phase 2B added two more: the `list_rewrite_proposals` suite,
+      // claimed by `ai-connector-mcp`, and the durable limiter's Postgres
+      // concurrency suite, claimed by `resume-agent` because the limiter is
+      // that feature's code even though the connector also calls it.
+      mapped: 123,
       // 2 since Phase 2A: `__tests__/agents/runtime.test.ts` and
       // `__tests__/agents/delegation.test.ts`, both of which test the shared
       // lib/agents runtime that no feature claims. Deliberately unlisted —
@@ -966,7 +976,9 @@ describe('drift report integration', { timeout: 30_000 }, () => {
     // declared by `resume-rewrite-loop`, which is the only feature that
     // queries them.
     // 34 after the merge: main added `ResumeEditSession`.
-    expect(prisma?.signal === 'prisma-models' && prisma.summary.total).toBe(34);
+    // 35 since the rate limiter became durable: `AgentRunReservation`,
+    // declared by `resume-agent`, which owns the only code that queries it.
+    expect(prisma?.signal === 'prisma-models' && prisma.summary.total).toBe(35);
   });
 
   it('reports no drift on the current tree', () => {

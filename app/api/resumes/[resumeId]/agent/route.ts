@@ -41,7 +41,7 @@ import { selectAnalysisEngine } from '@/services/agents/resume/engine';
 import { runResumeOrchestrator } from '@/services/agents/resume/orchestrator.agent';
 import { RESUME_AGENT_MODES, runResumeAgent } from '@/services/agents/resume/resume.agent';
 
-import { acquireAgentRun, releaseAgentRun, RUN_COST } from './rate-limit';
+import { releaseAgentRunReservation, reserveAgentRun, RUN_COST } from './rate-limit';
 
 import type { ResumeAgentInput, ResumeAgentMode } from '@/services/agents/resume/resume.agent';
 
@@ -224,7 +224,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     // the failure and bill for a second run.
     const engine = selectAnalysisEngine();
 
-    const slot = acquireAgentRun(
+    const slot = await reserveAgentRun(
       user.id,
       Date.now(),
       engine === 'multi-agent' ? RUN_COST.multiAgent : RUN_COST.singleAgent
@@ -276,8 +276,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
       });
     } finally {
       // Always release, including when the agent throws, or the user stays
-      // blocked behind their own in-flight flag.
-      releaseAgentRun(user.id);
+      // blocked behind their own in-flight reservation until its lease runs
+      // out. The run still counts against the window either way.
+      await releaseAgentRunReservation(slot.reservationId);
     }
   } catch (error) {
     return handleApiError(error, {

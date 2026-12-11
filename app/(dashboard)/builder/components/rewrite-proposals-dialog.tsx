@@ -91,6 +91,17 @@ import type { ApplyGate } from '../lib/apply-proposal-sync';
 export interface RewriteProposalsDialogProps {
   /** The resume to work on, or null while the dialog is closed. */
   resume: { id: string; title: string } | null;
+  /**
+   * A batch to open straight away instead of showing the generate pane, from
+   * a `?proposals=` link — the one an MCP rewrite hands the user so they can
+   * come and review what it proposed.
+   *
+   * It is a pointer, not a permission. The batch is fetched through the same
+   * ownership-scoped endpoint the History list uses, so a link naming someone
+   * else's batch, or a batch on a different resume, gets the ordinary 404 and
+   * nothing is shown. Nothing here generates: arriving by link costs nothing.
+   */
+  initialBatchId?: string | null;
   onOpenChange: (open: boolean) => void;
   /**
    * Asked before every apply so the Builder can refuse while a save is in
@@ -301,6 +312,7 @@ function ProposalCard({
 
 export function RewriteProposalsDialog({
   resume,
+  initialBatchId,
   onOpenChange,
   onBeforeApply,
   onApplyingChange,
@@ -499,6 +511,22 @@ export function RewriteProposalsDialog({
     },
     [resumeId, adoptBatch]
   );
+
+  /**
+   * Follow a `?proposals=` link, once.
+   *
+   * Guarded by a ref rather than by the batch id so that closing the dialog
+   * and reopening it does not silently reopen the linked batch: the link is
+   * consumed the first time it is used.
+   */
+  const followedLink = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!resumeId || !initialBatchId) return;
+    if (followedLink.current === initialBatchId) return;
+    followedLink.current = initialBatchId;
+    void openBatch(initialBatchId);
+  }, [resumeId, initialBatchId, openBatch]);
 
   // ── Decide ────────────────────────────────────────────────────────────────
 

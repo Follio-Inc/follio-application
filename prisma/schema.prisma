@@ -766,6 +766,37 @@ model AgentRun {
   @@index([rootRunId])
 }
 
+/// One reservation of agent-run slots, taken *before* billable execution.
+///
+/// Separate from AgentRun on purpose. AgentRun is telemetry that is explicitly
+/// allowed to lose rows, carries no slot cost, and is written by the agent
+/// runtime after a run has already started — none of which a quota ledger can
+/// tolerate. This table is the ledger: it is written first, it records what a
+/// run was charged, and it survives the process that wrote it.
+///
+/// Rows outlive the run deliberately. `releasedAt` only says the run stopped
+/// occupying the one in-flight slot; the cost keeps counting against the
+/// rolling window until it ages out, because the tokens were spent either way.
+model AgentRunReservation {
+  id         String    @id @default(cuid())
+  userId     String
+  /// Slots charged, from RUN_COST. The window counts slots, not rows: a
+  /// rewrite costs three and must age out as three.
+  cost       Int
+  /// Where this sits in the rolling window.
+  reservedAt DateTime  @default(now())
+  /// Lease end. While `releasedAt` is null and this is still in the future the
+  /// reservation holds the user's single in-flight slot. Past it, a process
+  /// that crashed mid-run stops blocking the user without anyone cleaning up.
+  expiresAt  DateTime
+  /// Set when execution finishes, successfully or not.
+  releasedAt DateTime?
+
+  /// Covers both reads the limiter makes: the window scan and the in-flight
+  /// check, which is why neither needs its own index.
+  @@index([userId, reservedAt])
+}
+
 enum PortfolioStatus {
   GENERATING
   DRAFT

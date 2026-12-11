@@ -38,6 +38,9 @@ const handlers: McpToolHandlers = {
   applyResumeEdits: async () => ({ message: 'Applied 1 change' }),
   undoResumeEdits: async () => ({ message: 'Undid 1 change' }),
   listResumeEdits: async () => ({ sessions: [] }),
+  analyzeResume: async () => ({ summary: 'Reads as a backend resume.' }),
+  proposeResumeRewrite: async () => ({ batchId: 'batch_1', proposals: [] }),
+  listRewriteProposals: async () => ({ batches: [], proposals: [] }),
 };
 
 const { send } = createTestMcp(handlers, ctx);
@@ -179,7 +182,7 @@ describe('2026-07-28 revision', () => {
         supportedVersions: expect.arrayContaining([MODERN_VERSION]),
         instructions: MCP_INSTRUCTIONS,
         _meta: {
-          'io.modelcontextprotocol/serverInfo': { name: 'follio', version: '1.3.0' },
+          'io.modelcontextprotocol/serverInfo': { name: 'follio', version: '1.5.0' },
         },
       },
     });

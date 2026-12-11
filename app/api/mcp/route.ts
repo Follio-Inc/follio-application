@@ -19,6 +19,28 @@ const mcpLogger = logger.child({ source: 'mcp' });
 export const dynamic = 'force-dynamic';
 
 /**
+ * Route deadline, in seconds.
+ *
+ * Every tool here used to be a database read or a signed link, so the platform
+ * default was never close to binding. `analyze_resume` changed that: it runs
+ * the Resume Agents, which take seconds, not milliseconds — the orchestrated
+ * path's own tree-wide ceiling is 240s
+ * (ORCHESTRATOR_DELEGATION_LIMITS.maxTotalDurationMs). Without this the
+ * function is killed mid-run and the assistant sees a transport failure
+ * instead of an answer.
+ *
+ * 300 matches `/api/resumes/[resumeId]/agent`, which runs the same agents, and
+ * is the platform maximum already in use elsewhere in this repository. It is a
+ * ceiling, not a reservation: the other nineteen tools still answer in
+ * milliseconds.
+ *
+ * NOTE: this governs OUR function only. The MCP host has its own per-tool-call
+ * budget, which we neither see nor control — see the deployment blockers in
+ * this change's report.
+ */
+export const maxDuration = 300;
+
+/**
  * The MCP protocol itself (both the 2026-07-28 revision and the earlier handshake ones) is
  * served by the official SDK. This route only checks who is calling first.
  */

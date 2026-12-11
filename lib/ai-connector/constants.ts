@@ -16,7 +16,7 @@ export const CLIENT_ID_PREFIX = 'follio_cli_';
 /** Oldest Streamable HTTP revision this server still answers via initialize. */
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
 export const MCP_SERVER_NAME = 'follio';
-export const MCP_SERVER_VERSION = '1.3.0';
+export const MCP_SERVER_VERSION = '1.5.0';
 
 export const MCP_INSTRUCTIONS = [
   "You are connected to the user's Follio (their professional profile).",
@@ -24,6 +24,8 @@ export const MCP_INSTRUCTIONS = [
   'If they have not named a resume, ask which one. If several share a title, ask them to pick by resumeId.',
   'To start from a copy, call clone_resume and use the new resumeId it returns. To start blank, call create_resume. Neither changes the original or the resume open in Follio.',
   'Use get_resume to read that resume, or get_resume_lines before suggesting line edits.',
+  'To judge a resume — how it is written, how it scores against a job description, which keywords it is missing, or how it covers a target role — call analyze_resume with the matching focus. It is read-only and cannot edit anything. Its scores and keyword lists are computed by Follio: report them as given rather than working them out yourself.',
+  'To rewrite a resume rather than judge it, call propose_resume_rewrite: it stores verified suggestions for review and changes nothing. Call list_rewrite_proposals to read back what a previous rewrite proposed, including each verdict and whether the user has decided yet. Approving and applying happen in Follio, not through this connection.',
   'To improve existing lines (headline, summary, experience bullets), call get_resume_lines, then suggest_resume_edits with the refs you rewrote, bullets to add after a ref, or bullets to remove.',
   'Follow the writingGuide playbooks from get_resume_lines for the kind of edit the user asked for, and use its scores to find the lines that need work.',
   'To add new roles or projects, use propose_experience or propose_project, which add items to a draft on that resume.',

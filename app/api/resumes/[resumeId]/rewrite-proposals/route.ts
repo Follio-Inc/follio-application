@@ -36,7 +36,7 @@ import {
   persistProposalBatch,
 } from '@/services/resume-proposals.service';
 
-import { acquireAgentRun, releaseAgentRun, RUN_COST } from '../agent/rate-limit';
+import { releaseAgentRunReservation, reserveAgentRun, RUN_COST } from '../agent/rate-limit';
 import { authorizeResume, readJsonBody } from './authorize';
 
 /**
@@ -214,7 +214,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
       }
     }
 
-    const slot = acquireAgentRun(userId, Date.now(), RUN_COST.rewrite);
+    // After the idempotency pre-check above on purpose: a retry that returns
+    // the first batch costs nothing and must not spend a slot.
+    const slot = await reserveAgentRun(userId, Date.now(), RUN_COST.rewrite);
     if (!slot.allowed) {
       return NextResponse.json(
         {
@@ -311,7 +313,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         },
       });
     } finally {
-      releaseAgentRun(userId);
+      await releaseAgentRunReservation(slot.reservationId);
     }
   } catch (error) {
     return handleApiError(error, {

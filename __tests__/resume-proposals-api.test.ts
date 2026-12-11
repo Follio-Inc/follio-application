@@ -16,6 +16,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { NextRequest } from 'next/server';
 
+import { createFakeReservationDb, type FakeReservationDb } from './utils/fake-reservation-db';
+
+const reservationDb = createFakeReservationDb();
+
 const authMock = vi.fn();
 const userFindUnique = vi.fn();
 const profileFindFirst = vi.fn();
@@ -39,6 +43,24 @@ vi.mock('@/lib/db', () => ({
   db: {
     user: { findUnique: (...args: unknown[]) => userFindUnique(...args) },
     profile: { findFirst: (...args: unknown[]) => profileFindFirst(...args) },
+    // The rate limiter reserves slots in Postgres now, so the route needs a
+    // ledger to write to. Forwarded lazily, like the mocks above: this factory
+    // runs before the module body, so `reservationDb` cannot be read yet. See
+    // the header of fake-reservation-db for what this does and does not stand
+    // in for.
+    $queryRaw: (...args: unknown[]) => reservationDb.$queryRaw(...args),
+    $transaction: (...args: Parameters<FakeReservationDb['$transaction']>) =>
+      reservationDb.$transaction(...args),
+    agentRunReservation: {
+      deleteMany: (...args: Parameters<FakeReservationDb['agentRunReservation']['deleteMany']>) =>
+        reservationDb.agentRunReservation.deleteMany(...args),
+      findMany: (...args: Parameters<FakeReservationDb['agentRunReservation']['findMany']>) =>
+        reservationDb.agentRunReservation.findMany(...args),
+      create: (...args: Parameters<FakeReservationDb['agentRunReservation']['create']>) =>
+        reservationDb.agentRunReservation.create(...args),
+      updateMany: (...args: Parameters<FakeReservationDb['agentRunReservation']['updateMany']>) =>
+        reservationDb.agentRunReservation.updateMany(...args),
+    },
   },
 }));
 
@@ -92,7 +114,6 @@ import { GET as getBatch } from '@/app/api/resumes/[resumeId]/rewrite-proposals/
 import { GET as getProposal } from '@/app/api/resumes/[resumeId]/rewrite-proposals/[batchId]/proposals/[proposalId]/route';
 import { POST as decide } from '@/app/api/resumes/[resumeId]/rewrite-proposals/[batchId]/proposals/[proposalId]/decision/route';
 import { POST as apply } from '@/app/api/resumes/[resumeId]/rewrite-proposals/[batchId]/proposals/[proposalId]/apply/route';
-import { resetAgentRateLimit } from '@/app/api/resumes/[resumeId]/agent/rate-limit';
 import { Errors } from '@/lib/errors';
 
 const RESUME_ID = 'resume_abc123';
@@ -129,7 +150,7 @@ const STORED_BATCH = {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  resetAgentRateLimit();
+  reservationDb.reset();
   authMock.mockResolvedValue({ userId: CLERK_ID });
   userFindUnique.mockResolvedValue({ id: USER_ID });
   profileFindFirst.mockResolvedValue({ id: RESUME_ID });

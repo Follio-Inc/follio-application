@@ -548,6 +548,11 @@ export const COVERAGE_MAP: PlatformFeature[] = [
       'app/(dashboard)/resumes/analyze-resume-dialog.tsx',
       'services/agents/resume',
       'lib/role-profiles',
+      // The billable-request limiter, which moved out of the route directory
+      // when it became durable. Claimed here because this feature's notes are
+      // where its behaviour is documented, and because the rewrite route and
+      // the MCP connector only *call* it — they do not implement it.
+      'lib/agent-rate-limit',
       // `lib/jd-match` and `lib/resume-lens` are deliberately NOT claimed: the
       // extension's match-jd endpoint and the public resume lens own them, and
       // this feature only calls them.
@@ -558,16 +563,24 @@ export const COVERAGE_MAP: PlatformFeature[] = [
     ],
     category: 'AI',
     status: 'shipped',
+    // The reservation ledger the limiter writes. Declared here, unlike Profile
+    // below, because exactly one place queries it: lib/agent-rate-limit, which
+    // this feature owns.
+    prismaModels: ['AgentRunReservation'],
     unitTests: [
       '__tests__/resume-agent-api.test.ts',
       '__tests__/resume-agent-tools.test.ts',
       '__tests__/resume-agent-integration.test.ts',
       '__tests__/builder-ai-assistant.test.ts',
       '__tests__/analyze-dialog-response.test.ts',
+      // The durable limiter's concurrency proof. Lives here rather than with
+      // the connector because the limiter is this feature's code; it runs only
+      // against a loopback database and skips otherwise.
+      '__tests__/integration/agent-rate-limit.pg.test.ts',
     ],
     pathways: [],
     notes:
-      'Read-only by construction: the agent registers one data tool (get_resume), three deterministic read-only evaluators (score_against_jd, find_missing_keywords, evaluate_against_role) and the terminal result tool, so no prompt can reach an editing path. The evaluators call no AI client — the figures come from lib/jd-match and lib/role-profiles — so the model chooses which to run and explains the output but never produces a score itself. The pasted job description and the chosen role are carried in agent meta, not in the model context, so the model can only learn about them through a tool result. `aiStages` is unset deliberately — the only MAX_TOKENS key this feature runs under is `agentTurn`, whose call site is lib/agents/runtime.ts, which this feature does not claim; declaring it here would produce a stale drift entry pointing outside the feature. `prismaModels` is unset for the same reason the rest of the map leaves Profile and User undeclared: the agent reads Profile, which seventeen features already query. Billable-request protection is process-local (app/api/resumes/[resumeId]/agent/rate-limit.ts): 5 runs per 10 minutes and one in flight per user, which resets on restart and does not span serverless instances. A durable limit needs a shared store. The developer harness at local-tests/resume-agent/run-live.ts exercises the same agent against a local database and is not product code.',
+      'Read-only by construction: the agent registers one data tool (get_resume), three deterministic read-only evaluators (score_against_jd, find_missing_keywords, evaluate_against_role) and the terminal result tool, so no prompt can reach an editing path. The evaluators call no AI client — the figures come from lib/jd-match and lib/role-profiles — so the model chooses which to run and explains the output but never produces a score itself. The pasted job description and the chosen role are carried in agent meta, not in the model context, so the model can only learn about them through a tool result. `aiStages` is unset deliberately — the only MAX_TOKENS key this feature runs under is `agentTurn`, whose call site is lib/agents/runtime.ts, which this feature does not claim; declaring it here would produce a stale drift entry pointing outside the feature. `prismaModels` declares only AgentRunReservation, the reservation ledger the limiter writes, which nothing else queries; Profile and User stay undeclared for the reason the rest of the map leaves them so — the agent reads Profile, which seventeen features already query. Billable-request protection is durable (lib/agent-rate-limit): 5 slots per 10 minutes and one run in flight per user, reserved in Postgres under a per-user advisory lock so one quota is shared by the dashboard, the rewrite route and the MCP connector across processes and instances. It used to be a process-local Map that reset on restart and counted separately on every instance; app/api/resumes/[resumeId]/agent/rate-limit.ts is now a re-export of the new location so existing imports keep resolving. A reservation holds the in-flight slot only until its lease expires, so a crashed run frees the slot without refunding what it spent. The developer harness at local-tests/resume-agent/run-live.ts exercises the same agent against a local database and is not product code.',
   },
   {
     id: 'resume-multi-agent',
@@ -741,6 +754,12 @@ export const COVERAGE_MAP: PlatformFeature[] = [
       'app/.well-known/oauth-protected-resource/api/mcp/route.ts',
       'lib/ai-connector',
       'lib/mcp',
+      // The focus/mode mapping the dashboard and the connector share, and the
+      // seam that runs the Resume Agents for a connected assistant. The agents
+      // themselves stay with `resume-agent` / `resume-multi-agent`: this
+      // feature owns only the call into them.
+      'lib/resume-analysis',
+      'services/resume-analysis.service.ts',
       'services/ai-connector.service.ts',
       'services/ai-connector-oauth.service.ts',
     ],
@@ -755,6 +774,18 @@ export const COVERAGE_MAP: PlatformFeature[] = [
       '__tests__/mcp-protocol.test.ts',
       '__tests__/mcp-public-origin.test.ts',
       '__tests__/mcp-route.test.ts',
+      // The `analyze_resume` tool: its catalog entry, its dispatch through the
+      // real SDK handler, and the gate in front of the billable agent call.
+      '__tests__/mcp-analyze-resume.test.ts',
+      // Phase 2A: the `propose_resume_rewrite` tool. The rewrite agents and the
+      // proposal service stay with `resume-rewrite-loop`; this covers the tool,
+      // its scope and the gate in front of it.
+      '__tests__/mcp-propose-rewrite.test.ts',
+      // Phase 2B: the read-only `list_rewrite_proposals` tool. Asserts the
+      // things a read must not do — no agent, no slot, no write — and that the
+      // verifier's verdict, the user's decision and the review state stay
+      // three separate fields.
+      '__tests__/mcp-list-rewrite-proposals.test.ts',
       '__tests__/oauth-redirect.test.ts',
       '__tests__/resume-evaluate.test.ts',
       '__tests__/resume-target.test.ts',

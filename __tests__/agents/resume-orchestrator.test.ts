@@ -85,7 +85,10 @@ vi.mock('@/lib/db', () => ({
   },
 }));
 
-import { runResumeOrchestrator } from '@/services/agents/resume/orchestrator.agent';
+import {
+  runResumeOrchestrator,
+  submitOrchestratedReportTool,
+} from '@/services/agents/resume/orchestrator.agent';
 import { runEvaluationAgent } from '@/services/agents/resume/evaluation.agent';
 import { runJdMatchAgent } from '@/services/agents/resume/jd-match.agent';
 
@@ -798,5 +801,198 @@ describe('specialists are independently runnable', () => {
     expect(agentsThatRan()).toEqual([MATCHING]);
     expect(output.jdMatch!.score).not.toBe(99);
     expect(output.keywords!.absentFromResume).toContain('terraform');
+  });
+});
+
+// ============================================================================
+// AN EMPTY REVISION ROUND MUST NOT ERASE THE ROUND BEFORE IT
+// ============================================================================
+
+/**
+ * Regression for a live rewrite that returned FAILED with zero proposals in
+ * 70.8s while every AgentRun in its tree reported success.
+ *
+ * What happened: round 1 proposed and was verified; round 2 had all six of its
+ * proposals refused by the deterministic guards for claiming outcomes the
+ * resume does not establish — the guards doing their job — and published an
+ * empty proposal list over the blackboard key the report reads. The report saw
+ * nothing to review and called the run `failed`.
+ *
+ * These drive the report tool directly, with the blackboard in the two states
+ * that distinguish the bug from the fix, rather than scripting a second full
+ * rewrite round through the LLM seam.
+ */
+describe('a revision round that produces nothing', () => {
+  /** Run-memory key written by `keepsEarlierProposals`. */
+  const LAST_NONEMPTY = 'lastNonEmptyRewrite';
+
+  function proposal(id: string) {
+    return {
+      proposalId: id,
+      targetRef: 'experience.0.bullet.0',
+      label: 'Backend Engineer — bullet 1',
+      section: 'experience',
+      originalText: 'Built a REST API.',
+      proposedText: 'Built a REST API serving the scheduling product.',
+      explanation: 'Names what the API served.',
+      uncertainties: [],
+      revisionRound: 0,
+      deterministicIssues: [],
+    };
+  }
+
+  const EVALUATION = {
+    assessment: 'Clear, but light on measurable results.',
+    recommendations: ['Add outcomes where they exist.'],
+    counts: {
+      experiences: 2,
+      education: 1,
+      skills: 9,
+      projects: 1,
+      totalBullets: 6,
+      bulletsWithMetrics: 1,
+    },
+    metricCoveragePercent: 17,
+    missingSections: [],
+    findings: [],
+    basis: 'computed',
+    limitations: [],
+  };
+
+  /**
+   * A tool context holding exactly the blackboard and run-memory the report
+   * tool reads. `memory` also carries the orchestrator's own `__input`.
+   */
+  function reportCtx(options: {
+    publishedProposals: ReturnType<typeof proposal>[];
+    remembered?: { proposals: ReturnType<typeof proposal>[] };
+    verdictStatus?: string;
+  }) {
+    const memory = new Map<string, unknown>([
+      ['__input', { resumeId: 'resume_1', mode: 'general', rewrite: true }],
+      ['delegationCalls', { delegate_rewrite: 2, delegate_verification: 1 }],
+    ]);
+    if (options.remembered) memory.set(LAST_NONEMPTY, options.remembered);
+
+    const shared: Record<string, unknown> = {
+      'resume-evaluation:evaluation': EVALUATION,
+      'resume-rewrite:proposals': {
+        resumeId: 'resume_1',
+        context: 'general',
+        revisionRound: 1,
+        rationale: 'r',
+        proposals: options.publishedProposals,
+        openQuestions: [],
+        limitations: [],
+        basis: 'computed',
+      },
+      'resume-verification:verdicts': {
+        resumeId: 'resume_1',
+        revisionRound: 0,
+        summary: 'Checked.',
+        verdicts: [
+          {
+            proposalId: 'p1',
+            status: options.verdictStatus ?? 'approved',
+            reason: 'Supported by the resume.',
+            questionableClaims: [],
+            requiredRevisions: [],
+            decidedBy: 'deterministic+review',
+          },
+        ],
+        approvedCount: 1,
+        revisionRequiredCount: 0,
+        rejectedCount: 0,
+        needsUserInputCount: 0,
+        limitations: [],
+        basis: 'computed',
+      },
+    };
+
+    return {
+      memory: {
+        get: <T>(key: string) => memory.get(key) as T | undefined,
+        set: (key: string, value: unknown) => memory.set(key, value),
+      },
+      shared: {
+        getFrom: <T>(agentId: string, key: string) => shared[`${agentId}:${key}`] as T | undefined,
+      },
+      meta: { rewriteRequested: true },
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any;
+  }
+
+  const REPORT_INPUT = {
+    summary: 'Combined picture.',
+    recommendations: ['Add outcomes where they exist.'],
+    limitations: [],
+  };
+
+  it('falls back to the last round that produced proposals', async () => {
+    const result = (await submitOrchestratedReportTool.execute(
+      REPORT_INPUT,
+      reportCtx({ publishedProposals: [], remembered: { proposals: [proposal('p1')] } })
+    )) as { rewrite?: { status: string; proposals: unknown[]; verifiedCount: number } };
+
+    // Before the fix this was `failed` with zero proposals, which described
+    // neither the run nor the resume.
+    expect(result.rewrite?.status).toBe('complete');
+    expect(result.rewrite?.proposals).toHaveLength(1);
+    expect(result.rewrite?.verifiedCount).toBe(1);
+  });
+
+  it('says plainly that the last round was refused', async () => {
+    const result = (await submitOrchestratedReportTool.execute(
+      REPORT_INPUT,
+      reportCtx({ publishedProposals: [], remembered: { proposals: [proposal('p1')] } })
+    )) as { limitations: string[] };
+
+    expect(
+      result.limitations.some((note) => /last revision round produced no usable/i.test(note))
+    ).toBe(true);
+  });
+
+  it('keeps an unapproved proposal unapproved when it falls back', async () => {
+    const result = (await submitOrchestratedReportTool.execute(
+      REPORT_INPUT,
+      reportCtx({
+        publishedProposals: [],
+        remembered: { proposals: [proposal('p1')] },
+        verdictStatus: 'revision_required',
+      })
+    )) as {
+      rewrite?: { status: string; verifiedCount: number; proposals: Array<{ verified: boolean }> };
+    };
+
+    // The whole point of the fix is to stop discarding work, not to start
+    // approving it. A proposal the verifier would not approve stays unverified.
+    expect(result.rewrite?.verifiedCount).toBe(0);
+    expect(result.rewrite?.proposals[0]?.verified).toBe(false);
+    expect(result.rewrite?.status).toBe('incomplete');
+  });
+
+  it('still reports failed when no round ever produced anything', async () => {
+    const result = (await submitOrchestratedReportTool.execute(
+      REPORT_INPUT,
+      reportCtx({ publishedProposals: [] })
+    )) as { rewrite?: { status: string; proposals: unknown[] }; limitations: string[] };
+
+    // Nothing to fall back to: `failed` is then the honest answer.
+    expect(result.rewrite?.status).toBe('failed');
+    expect(result.rewrite?.proposals).toHaveLength(0);
+    expect(result.limitations.some((note) => /no proposals survived/i.test(note))).toBe(true);
+  });
+
+  it('prefers the latest round when that round did produce proposals', async () => {
+    const result = (await submitOrchestratedReportTool.execute(
+      REPORT_INPUT,
+      reportCtx({
+        publishedProposals: [proposal('p1')],
+        remembered: { proposals: [proposal('p_old_1'), proposal('p_old_2')] },
+      })
+    )) as { rewrite?: { proposals: Array<{ proposalId: string }> }; limitations: string[] };
+
+    expect(result.rewrite?.proposals.map((p) => p.proposalId)).toEqual(['p1']);
+    expect(result.limitations.some((note) => /last revision round/i.test(note))).toBe(false);
   });
 });

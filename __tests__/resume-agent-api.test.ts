@@ -13,6 +13,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { NextRequest } from 'next/server';
 
+import { createFakeReservationDb, type FakeReservationDb } from './utils/fake-reservation-db';
+
+const reservationDb = createFakeReservationDb();
+
 const authMock = vi.fn();
 const userFindUnique = vi.fn();
 const profileFindFirst = vi.fn();
@@ -29,6 +33,24 @@ vi.mock('@/lib/db', () => ({
   db: {
     user: { findUnique: (...args: unknown[]) => userFindUnique(...args) },
     profile: { findFirst: (...args: unknown[]) => profileFindFirst(...args) },
+    // The rate limiter reserves slots in Postgres now, so the route needs a
+    // ledger to write to. Forwarded lazily, like the mocks above: this factory
+    // runs before the module body, so `reservationDb` cannot be read yet. See
+    // the header of fake-reservation-db for what this does and does not stand
+    // in for.
+    $queryRaw: (...args: unknown[]) => reservationDb.$queryRaw(...args),
+    $transaction: (...args: Parameters<FakeReservationDb['$transaction']>) =>
+      reservationDb.$transaction(...args),
+    agentRunReservation: {
+      deleteMany: (...args: Parameters<FakeReservationDb['agentRunReservation']['deleteMany']>) =>
+        reservationDb.agentRunReservation.deleteMany(...args),
+      findMany: (...args: Parameters<FakeReservationDb['agentRunReservation']['findMany']>) =>
+        reservationDb.agentRunReservation.findMany(...args),
+      create: (...args: Parameters<FakeReservationDb['agentRunReservation']['create']>) =>
+        reservationDb.agentRunReservation.create(...args),
+      updateMany: (...args: Parameters<FakeReservationDb['agentRunReservation']['updateMany']>) =>
+        reservationDb.agentRunReservation.updateMany(...args),
+    },
   },
 }));
 
@@ -60,9 +82,8 @@ import { POST } from '@/app/api/resumes/[resumeId]/agent/route';
 import {
   RATE_LIMIT,
   RUN_COST,
-  acquireAgentRun,
-  releaseAgentRun,
-  resetAgentRateLimit,
+  releaseAgentRunReservation,
+  reserveAgentRun,
 } from '@/app/api/resumes/[resumeId]/agent/rate-limit';
 
 const RESUME_ID = 'resume_abc123';
@@ -179,7 +200,7 @@ function happyPath() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  resetAgentRateLimit();
+  reservationDb.reset();
   isAIAvailableMock.mockReturnValue(true);
   isMultiAgentEnabledMock.mockReturnValue(false);
 });
@@ -506,73 +527,101 @@ describe('POST /api/resumes/[resumeId]/agent — rate limiting', () => {
 });
 
 describe('agent rate limiter', () => {
-  it('allows one run and blocks a second while it is in flight', () => {
-    expect(acquireAgentRun(USER_ID).allowed).toBe(true);
+  // The limiter is durable now: these drive the real reserve/release pair
+  // against the in-memory ledger. They prove the semantics — window, cost,
+  // one run in flight, per-user isolation — and say nothing about atomicity,
+  // which only independent database connections can show. That proof lives in
+  // __tests__/integration/agent-rate-limit.pg.test.ts.
 
-    const concurrent = acquireAgentRun(USER_ID);
+  it('allows one run and blocks a second while it is in flight', async () => {
+    expect((await reserveAgentRun(USER_ID)).allowed).toBe(true);
+
+    const concurrent = await reserveAgentRun(USER_ID);
 
     expect(concurrent).toMatchObject({ allowed: false, reason: 'concurrent' });
   });
 
-  it('counts completed runs against the window', () => {
+  it('counts completed runs against the window', async () => {
     for (let i = 0; i < RATE_LIMIT.maxRunsPerWindow; i++) {
-      expect(acquireAgentRun(USER_ID).allowed).toBe(true);
-      releaseAgentRun(USER_ID);
+      const slot = await reserveAgentRun(USER_ID);
+      expect(slot.allowed).toBe(true);
+      if (slot.allowed) await releaseAgentRunReservation(slot.reservationId);
     }
 
-    expect(acquireAgentRun(USER_ID)).toMatchObject({ allowed: false, reason: 'quota' });
+    expect(await reserveAgentRun(USER_ID)).toMatchObject({ allowed: false, reason: 'quota' });
   });
 
-  it('allows runs again once the window has passed', () => {
+  it('allows runs again once the window has passed', async () => {
     const start = 1_000_000;
 
     for (let i = 0; i < RATE_LIMIT.maxRunsPerWindow; i++) {
-      expect(acquireAgentRun(USER_ID, start).allowed).toBe(true);
-      releaseAgentRun(USER_ID);
+      const slot = await reserveAgentRun(USER_ID, start);
+      expect(slot.allowed).toBe(true);
+      if (slot.allowed) await releaseAgentRunReservation(slot.reservationId, start);
     }
-    expect(acquireAgentRun(USER_ID, start).allowed).toBe(false);
+    expect((await reserveAgentRun(USER_ID, start)).allowed).toBe(false);
 
     const afterWindow = start + RATE_LIMIT.windowMs + 1;
-    expect(acquireAgentRun(USER_ID, afterWindow).allowed).toBe(true);
+    expect((await reserveAgentRun(USER_ID, afterWindow)).allowed).toBe(true);
   });
 
-  it('tracks each user separately', () => {
-    expect(acquireAgentRun('user_a').allowed).toBe(true);
+  it('tracks each user separately', async () => {
+    expect((await reserveAgentRun('user_a')).allowed).toBe(true);
 
     // user_a is in flight; user_b must be unaffected.
-    expect(acquireAgentRun('user_b').allowed).toBe(true);
+    expect((await reserveAgentRun('user_b')).allowed).toBe(true);
   });
 
-  it('charges a costly run more than one slot', () => {
+  it('charges a costly run more than one slot', async () => {
     const start = 1_000_000;
 
     // Two multi-agent runs spend 4 of the 5 slots in the window.
-    expect(acquireAgentRun(USER_ID, start, RUN_COST.multiAgent).allowed).toBe(true);
-    releaseAgentRun(USER_ID);
-    expect(acquireAgentRun(USER_ID, start, RUN_COST.multiAgent).allowed).toBe(true);
-    releaseAgentRun(USER_ID);
+    for (let i = 0; i < 2; i++) {
+      const slot = await reserveAgentRun(USER_ID, start, RUN_COST.multiAgent);
+      expect(slot.allowed).toBe(true);
+      if (slot.allowed) await releaseAgentRunReservation(slot.reservationId, start);
+    }
 
     // A third would need 6, so it is refused outright rather than part-charged.
-    expect(acquireAgentRun(USER_ID, start, RUN_COST.multiAgent)).toMatchObject({
+    expect(await reserveAgentRun(USER_ID, start, RUN_COST.multiAgent)).toMatchObject({
       allowed: false,
       reason: 'quota',
     });
 
     // A cheaper run still fits in the one slot that remains.
-    expect(acquireAgentRun(USER_ID, start, RUN_COST.singleAgent).allowed).toBe(true);
+    expect((await reserveAgentRun(USER_ID, start, RUN_COST.singleAgent)).allowed).toBe(true);
   });
 
-  it('ages a costly run out of the window like any other', () => {
+  it('ages a costly run out of the window like any other', async () => {
     const start = 1_000_000;
 
-    expect(acquireAgentRun(USER_ID, start, RUN_COST.multiAgent).allowed).toBe(true);
-    releaseAgentRun(USER_ID);
-    expect(acquireAgentRun(USER_ID, start, RUN_COST.multiAgent).allowed).toBe(true);
-    releaseAgentRun(USER_ID);
-    expect(acquireAgentRun(USER_ID, start, RUN_COST.multiAgent).allowed).toBe(false);
+    for (let i = 0; i < 2; i++) {
+      const slot = await reserveAgentRun(USER_ID, start, RUN_COST.multiAgent);
+      expect(slot.allowed).toBe(true);
+      if (slot.allowed) await releaseAgentRunReservation(slot.reservationId, start);
+    }
+    expect((await reserveAgentRun(USER_ID, start, RUN_COST.multiAgent)).allowed).toBe(false);
 
     const afterWindow = start + RATE_LIMIT.windowMs + 1;
-    expect(acquireAgentRun(USER_ID, afterWindow, RUN_COST.multiAgent).allowed).toBe(true);
+    expect((await reserveAgentRun(USER_ID, afterWindow, RUN_COST.multiAgent)).allowed).toBe(true);
+  });
+
+  it('frees the in-flight slot when a lease expires, without refunding the cost', async () => {
+    const start = 1_000_000;
+
+    // Reserved and never released: the process that took this one crashed.
+    expect((await reserveAgentRun(USER_ID, start, RUN_COST.singleAgent)).allowed).toBe(true);
+    expect(await reserveAgentRun(USER_ID, start)).toMatchObject({
+      allowed: false,
+      reason: 'concurrent',
+    });
+
+    const afterLease = start + RATE_LIMIT.leaseMs + 1;
+
+    // The dead lease no longer blocks...
+    expect((await reserveAgentRun(USER_ID, afterLease)).allowed).toBe(true);
+    // ...but the slot it spent is still charged, because the tokens were spent.
+    expect(reservationDb.rows().filter((row) => row.userId === USER_ID)).toHaveLength(2);
   });
 });
 

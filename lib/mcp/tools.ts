@@ -7,6 +7,11 @@ import {
   ProposeSummarySchema,
 } from '@/lib/ai-connector/operations';
 import {
+  AnalyzeResumeSchema,
+  ListRewriteProposalsSchema,
+  ProposeResumeRewriteSchema,
+} from '@/lib/ai-connector/resume-analysis';
+import {
   ResumeEditSelectionSchema,
   SuggestResumeEditsSchema,
 } from '@/lib/ai-connector/resume-edits';
@@ -22,6 +27,9 @@ import {
   ResumeRefSchema,
 } from '@/lib/ai-connector/resume-target';
 import { RESUME_EDIT_LIMITS } from '@/lib/resume-edit/types';
+import { ANALYSIS_FOCUSES } from '@/lib/resume-analysis/focus';
+import { ORCHESTRATOR_MODES } from '@/services/agents/resume/orchestrator.agent';
+import { ROLE_PROFILE_OPTIONS } from '@/lib/role-profiles/profiles';
 
 import type { AiConnectorScope } from '@/lib/ai-connector/scopes';
 
@@ -371,6 +379,105 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     destructive: true,
   }),
   defineTool({
+    name: 'analyze_resume',
+    title: 'Analyze a resume',
+    description:
+      'Run Follio’s resume analysis agents over one resume and get back their report. ' +
+      'Requires resumeId from list_resumes. Choose focus: "general" (how the resume is ' +
+      'written — empty sections, bullet substance, measurable results), "jd" (score it ' +
+      'against a job description you pass as jobDescription), "keywords" (same job ' +
+      'description, reported keyword-first: which terms are missing and which are present ' +
+      'but not listed as skills), or "role" (check it against a target role such as ' +
+      '"product-manager", passed as targetRole). Read-only: it never changes the resume and ' +
+      'cannot propose or apply edits. Scores, matched skills, keyword lists and competency ' +
+      'coverage are computed by Follio, not written by a model — report them as given ' +
+      'and do not recalculate them. One run takes several seconds.',
+    inputSchema: withResumeId({
+      focus: {
+        type: 'string',
+        enum: [...ANALYSIS_FOCUSES],
+        description:
+          'Which analysis to run: "general" (default), "jd", "keywords", or "role". ' +
+          '"jd" and "keywords" need jobDescription; "role" needs targetRole.',
+      },
+      jobDescription: {
+        type: 'string',
+        description:
+          'The job posting to evaluate against, in full. Required for focus "jd" and ' +
+          '"keywords", and rejected for the others.',
+      },
+      targetRole: {
+        type: 'string',
+        description: `The role to evaluate against. Required for focus "role", and rejected for the others. One of: ${ROLE_PROFILE_OPTIONS.map((option) => option.id).join(', ')}.`,
+      },
+    }),
+    requiredScope: 'follio.read',
+    readOnly: true,
+  }),
+  defineTool({
+    name: 'propose_resume_rewrite',
+    title: 'Propose verified resume rewrites',
+    description:
+      'Run Follio\u2019s Rewrite and Verification agents over one resume and store the suggestions ' +
+      'they produce. Requires resumeId from list_resumes. Optional mode: "general" (default), ' +
+      '"jd" (pass jobDescription) or "role" (pass targetRole) \u2014 the context the rewrite ' +
+      'aims at. NOTHING IS CHANGED: this writes suggestions to a review list, never to the ' +
+      'resume. Each suggestion comes back with the original text, the proposed text, and the ' +
+      'Verification Agent\u2019s verdict; only a proposal it approved can ever be applied, and ' +
+      'applying is done by the user in Follio, not through this connection. Show the user every ' +
+      'before/after and the verdict. This is the most expensive Follio operation and takes tens ' +
+      'of seconds \u2014 pass idempotencyKey so a retry returns the first result instead of ' +
+      'paying twice.',
+    inputSchema: withResumeId({
+      mode: {
+        type: 'string',
+        enum: [...ORCHESTRATOR_MODES],
+        description:
+          'The context to rewrite for: "general" (default), "jd", or "role". ' +
+          '"jd" needs jobDescription; "role" needs targetRole.',
+      },
+      jobDescription: {
+        type: 'string',
+        description: 'The job posting to aim the rewrite at. Required for mode "jd".',
+      },
+      targetRole: {
+        type: 'string',
+        description: `The role to aim the rewrite at. Required for mode "role". One of: ${ROLE_PROFILE_OPTIONS.map((option) => option.id).join(', ')}.`,
+      },
+      idempotencyKey: {
+        type: 'string',
+        description:
+          'A key you choose for this request, 8-200 characters. Sending the same key again ' +
+          'returns the batch the first call stored instead of running and billing again.',
+      },
+    }),
+    requiredScope: 'follio.draft',
+    readOnly: false,
+  }),
+  defineTool({
+    name: 'list_rewrite_proposals',
+    title: 'Read stored rewrite proposals',
+    description:
+      'Read back the rewrite suggestions already stored for one resume by propose_resume_rewrite. ' +
+      'Requires resumeId from list_resumes. Called without batchId it lists the batches on that ' +
+      'resume with their counts; call it again with one batchId to read that batch\u2019s ' +
+      'proposals \u2014 each with the original text, the proposed text, the Verification ' +
+      'Agent\u2019s verdict, what the user decided, its review state, and whether the resume ' +
+      'has changed underneath it. Reads only: it runs no agent, costs nothing, and changes ' +
+      'neither the resume nor any proposal. Use it to show the user where a rewrite stands; ' +
+      'approving and applying are done in Follio, not here.',
+    inputSchema: withResumeId({
+      batchId: {
+        type: 'string',
+        description:
+          'A batchId from a previous propose_resume_rewrite result, or from the batches this ' +
+          'tool lists. Omit it to list the batches first.',
+      },
+    }),
+    requiredScope: 'follio.read',
+    readOnly: true,
+  }),
+  defineTool({
     name: 'list_resume_edits',
     title: 'List line edits',
     description:
@@ -397,6 +504,9 @@ export const toolInputSchemas = {
   apply_draft: ApplyDraftSchema.and(ResumeRefSchema),
   discard_draft: ApplyDraftSchema.and(ResumeRefSchema),
   get_resume_lines: ResumeRefSchema,
+  analyze_resume: AnalyzeResumeSchema,
+  propose_resume_rewrite: ProposeResumeRewriteSchema,
+  list_rewrite_proposals: ListRewriteProposalsSchema,
   suggest_resume_edits: SuggestResumeEditsSchema.and(ResumeRefSchema),
   apply_resume_edits: ResumeEditSelectionSchema.and(ResumeRefSchema),
   undo_resume_edits: ResumeEditSelectionSchema.and(ResumeRefSchema),
