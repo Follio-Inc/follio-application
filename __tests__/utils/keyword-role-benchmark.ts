@@ -95,6 +95,28 @@ const OOV_TECHNOLOGIES = [
   'Nomad',
 ] as const;
 
+/**
+ * A posting that states its own title twice, the way real postings do: once
+ * in the heading and once in the opening blurb. That repetition is what the
+ * repeated-word rule keys on.
+ */
+const TITLE_POSTING =
+  'Senior Platform Engineer — Northwind Traders Limited\n' +
+  'About the role\n' +
+  'We run a multi-region platform and are hiring a senior engineer to own it.\n' +
+  'Required qualifications\n' +
+  '- Production experience with Kubernetes, Terraform and Istio.';
+
+/** The same words, this time inside technical phrases the lexicon knows. */
+const TITLE_PHRASE_POSTING =
+  'We are hiring.\n' +
+  'Required qualifications\n' +
+  '- Software engineering fundamentals and data engineering experience.\n' +
+  '- Google Cloud Platform in production.\n' +
+  '- You will partner with a product manager.\n' +
+  'Our software engineering team ships daily on Google Cloud Platform, and the ' +
+  'product manager owns the roadmap for data engineering.';
+
 const OOV_POSTING =
   'Platform Engineer\n\n' +
   'Requirements:\n' +
@@ -745,6 +767,61 @@ export const ADDED_CASES: BenchmarkCase[] = [
       return {
         ok: hits.length >= 7,
         actual: `absent found ${hits.length}/9: ${hits.join(',') || '(none)'}`,
+      };
+    },
+  },
+  {
+    id: 'N15',
+    area: 'keyword-extraction',
+    inputs: { job: TITLE_POSTING, resumeSkills: '(none)' },
+    expectation:
+      'The words a job title is built from — seniority and role nouns — are not reported as ' +
+      'technical keywords, while the technologies named in the same posting still are.',
+    baseline: 'fail',
+    reproduction:
+      'Measured at 5567ea8: the posting yields Senior, Platform, Engineer alongside ' +
+      'Kubernetes and Terraform. A posting states its own title twice — once in the heading, ' +
+      'once in the blurb — which is exactly the shape the repeated-word rule looks for, so ' +
+      'the reader is told they are missing the keyword “Senior”.',
+    evaluate: () => {
+      const detected = readJobKeywords(TITLE_POSTING);
+      const labels = detected.map((keyword) => keyword.label);
+      const titleWords = labels.filter((label) => /^(senior|platform|engineer)$/i.test(label));
+      const technologies = ['kubernetes', 'terraform', 'istio'].filter((term) =>
+        found(labels, term)
+      );
+      return {
+        ok: titleWords.length === 0 && technologies.length === 3,
+        actual:
+          `titleWords=${titleWords.join(',') || '(none)'} ` +
+          `technologies=${technologies.length}/3 detected=${labels.join(',')}`,
+      };
+    },
+  },
+  {
+    id: 'N16',
+    area: 'keyword-extraction',
+    inputs: { job: TITLE_PHRASE_POSTING, resumeSkills: '(none)' },
+    expectation:
+      'A curated multi-word technical phrase built from job-title words still resolves — ' +
+      'suppressing the bare words must not reach the phrase pass.',
+    baseline: 'pass',
+    reproduction:
+      'The negative control for N15. The phrase pass runs first and consumes its tokens, so ' +
+      'Google Cloud Platform, software engineering, data engineering and product manager ' +
+      'never reach the single-word rules the deny set guards.',
+    evaluate: () => {
+      const labels = readJobKeywords(TITLE_PHRASE_POSTING).map((keyword) => keyword.label);
+      const wanted = [
+        'google cloud platform',
+        'software engineering',
+        'data engineering',
+        'product manager',
+      ];
+      const missing = wanted.filter((phrase) => !found(labels, phrase));
+      return {
+        ok: missing.length === 0,
+        actual: `missing=${missing.join(' | ') || '(none)'} detected=${labels.join(',')}`,
       };
     },
   },

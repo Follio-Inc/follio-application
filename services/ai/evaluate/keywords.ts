@@ -10,6 +10,7 @@ import {
   ACRONYM_DENY,
   ALIAS_GROUPS,
   CASE_SENSITIVE_TERMS,
+  JOB_TITLE_WORDS,
   KEYWORD_PHRASES,
   KEYWORD_TERMS,
   NON_TECHNICAL_CAPITALS,
@@ -375,6 +376,10 @@ function isTechnologyCandidate(token: Token, next: Token | undefined): boolean {
   if (!looksLikeProductName(token.raw)) return false;
   if (token.fold.length < 3) return false;
   if (STOPWORDS.has(token.fold) || NON_TECHNICAL_CAPITALS.has(token.fold)) return false;
+  // "Senior Platform Engineer" is three capitalized words in a row. Without
+  // this, a posting that also lists three real products makes the title
+  // indistinguishable from the list.
+  if (JOB_TITLE_WORDS.has(token.fold)) return false;
   // "Contoso Limited", "Northwind Traders": the second word marks the first as
   // part of an organisation's name rather than a product.
   return !(next && NON_TECHNICAL_CAPITALS.has(next.fold));
@@ -557,6 +562,11 @@ function extractKeywords(text: string): FoundKeyword[] {
   const counts = new Map<string, { count: number; token: Token }>();
   for (const token of tokens) {
     if (consumed.has(token.index) || token.fold.length < 5 || STOPWORDS.has(token.fold)) continue;
+    // A posting names its own title twice — in the heading and in the blurb
+    // — which is exactly the shape this rule looks for. Checked here rather
+    // than in STOPWORDS so the reason stays legible: these words are not
+    // noise in prose, they are noise as *skills*.
+    if (JOB_TITLE_WORDS.has(token.fold)) continue;
     const bucket = counts.get(token.fold);
     if (bucket) bucket.count += 1;
     else counts.set(token.fold, { count: 1, token });
