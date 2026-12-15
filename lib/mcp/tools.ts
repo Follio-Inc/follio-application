@@ -7,6 +7,11 @@ import {
   ProposeSummarySchema,
 } from '@/lib/ai-connector/operations';
 import {
+  GetGithubReadmeSchema,
+  GetGithubReposSchema,
+  MAX_GITHUB_REPOS,
+} from '@/lib/ai-connector/github-repos';
+import {
   ResumeEditSelectionSchema,
   SuggestResumeEditsSchema,
 } from '@/lib/ai-connector/resume-edits';
@@ -73,9 +78,11 @@ function defineTool(
   tool: Omit<McpToolDefinition, 'annotations'> & {
     readOnly: boolean;
     destructive?: boolean;
+    /** True when the tool reaches a service outside Follio (like GitHub). */
+    openWorld?: boolean;
   }
 ): McpToolDefinition {
-  const { readOnly, destructive = false, ...rest } = tool;
+  const { readOnly, destructive = false, openWorld = false, ...rest } = tool;
   return {
     ...rest,
     annotations: {
@@ -83,7 +90,7 @@ function defineTool(
       readOnlyHint: readOnly,
       destructiveHint: readOnly ? false : destructive,
       idempotentHint: false,
-      openWorldHint: false,
+      openWorldHint: openWorld,
     },
   };
 }
@@ -241,6 +248,42 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     readOnly: false,
   }),
   defineTool({
+    name: 'get_github_repos',
+    title: 'List GitHub repos',
+    description: `List a GitHub user's public repositories (most stars first, then most recently updated; no forks or archived repos), to add as projects. Accepts a username, @username, or github.com profile link; ask the user for theirs if you don't know it. Saves nothing. Show the user the repos and let them choose. For each one they pick, call get_github_readme, then propose_project on the resume they named (title, description, url: repoUrl or website, techStack from language and topics), and apply_draft once they confirm. Use get_resume first to skip projects the resume already has. Optional limit: 1–${MAX_GITHUB_REPOS} (default 15).`,
+    inputSchema: objectSchema(
+      {
+        username: { type: 'string', description: 'GitHub username or profile link' },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_GITHUB_REPOS,
+          description: 'How many repos to return (default 15)',
+        },
+      },
+      ['username']
+    ),
+    requiredScope: 'follio.read',
+    readOnly: true,
+    openWorld: true,
+  }),
+  defineTool({
+    name: 'get_github_readme',
+    title: 'Read a GitHub repo README',
+    description:
+      "Read one public repo's README, after the user picks that repo from get_github_repos. Returns readmeSummary (its first paragraph, which Follio's website import uses as the description) and readmeExcerpt (more of the README). Saves nothing. Write the project's description and highlights only from this text and the user's words, then call propose_project. If found is false, ask the user what the project does instead of guessing.",
+    inputSchema: objectSchema(
+      {
+        username: { type: 'string', description: 'GitHub username or profile link' },
+        repo: { type: 'string', description: 'Repo name, as get_github_repos returned it' },
+      },
+      ['username', 'repo']
+    ),
+    requiredScope: 'follio.read',
+    readOnly: true,
+    openWorld: true,
+  }),
+  defineTool({
     name: 'propose_project',
     title: 'Propose a project',
     description:
@@ -391,6 +434,8 @@ export const toolInputSchemas = {
   rename_resume: RenameResumeSchema,
   delete_resumes: DeleteResumesSchema,
   list_drafts: ResumeRefSchema,
+  get_github_repos: GetGithubReposSchema,
+  get_github_readme: GetGithubReadmeSchema,
   propose_summary: ProposeSummarySchema.and(ResumeRefSchema),
   propose_experience: ProposeExperienceSchema.and(ResumeRefSchema),
   propose_project: ProposeProjectSchema.and(ResumeRefSchema),

@@ -215,7 +215,7 @@ function decodeReadme(content: string): string {
 /**
  * Extract first meaningful paragraph from README
  */
-function extractReadmeDescription(readme: string, maxLength = 500): string {
+export function extractReadmeDescription(readme: string, maxLength = 500): string {
   if (!readme) return '';
 
   // Remove badges (usually at the top)

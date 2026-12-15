@@ -218,6 +218,8 @@ describe('MCP protocol', () => {
     renameResume: async (_ctx, input) => ({ renamed: true, input }),
     deleteResumes: async (_ctx, input) => ({ deleted: [], input }),
     listDrafts: async () => [],
+    getGithubRepos: async (_ctx, input) => ({ repos: [{ name: 'follio' }], input }),
+    getGithubReadme: async (_ctx, input) => ({ found: true, input }),
     proposeSummary: async () => ({ draftId: 'd1' }),
     proposeExperience: async () => ({ draftId: 'd1' }),
     proposeProject: async () => ({ draftId: 'd1' }),
@@ -246,6 +248,8 @@ describe('MCP protocol', () => {
       'list_drafts',
       'propose_summary',
       'propose_experience',
+      'get_github_repos',
+      'get_github_readme',
       'propose_project',
       'apply_draft',
       'discard_draft',
@@ -257,10 +261,18 @@ describe('MCP protocol', () => {
     ]);
   });
 
-  it('requires resumeId on every tool except list, create, and delete', () => {
+  it('requires resumeId on every tool except list, create, delete, and the GitHub tools', () => {
     for (const tool of MCP_TOOLS) {
-      // delete_resumes takes a list of resumes, each with its own resumeId.
-      if (['list_resumes', 'create_resume', 'delete_resumes'].includes(tool.name)) continue;
+      // delete_resumes takes a list of resumes, each with its own resumeId; the GitHub tools
+      // read GitHub, not a resume.
+      const noResumeId = [
+        'list_resumes',
+        'create_resume',
+        'delete_resumes',
+        'get_github_repos',
+        'get_github_readme',
+      ];
+      if (noResumeId.includes(tool.name)) continue;
       expect(tool.inputSchema.required).toEqual(expect.arrayContaining(['resumeId']));
     }
   });
@@ -324,6 +336,45 @@ describe('MCP protocol', () => {
     const tool = MCP_TOOLS.find((t) => t.name === 'download_resume');
     expect(tool?.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
     expect(tool?.requiredScope).toBe('follio.read');
+  });
+
+  it('lists GitHub repos from a profile link, keeping just the username', async () => {
+    const result = await callTool('get_github_repos', {
+      username: 'https://github.com/octocat',
+      limit: 5,
+    });
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).toContain('"username": "octocat"');
+  });
+
+  it('refuses a GitHub username that cannot exist', async () => {
+    const result = await callTool('get_github_repos', { username: 'not a user!' });
+    expect(result.isError).toBe(true);
+  });
+
+  it('marks the GitHub tools as read-only and reaching outside Follio', () => {
+    for (const name of ['get_github_repos', 'get_github_readme']) {
+      const tool = MCP_TOOLS.find((t) => t.name === name);
+      expect(tool?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true });
+      expect(tool?.requiredScope).toBe('follio.read');
+    }
+  });
+
+  it('reads one repo README by username and repo name', async () => {
+    const result = await callTool('get_github_readme', {
+      username: '@octocat',
+      repo: 'Hello-World',
+    });
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).toContain('"repo": "Hello-World"');
+  });
+
+  it('refuses a repo name that could reach another GitHub path', async () => {
+    const result = await callTool('get_github_readme', {
+      username: 'octocat',
+      repo: '../../users/octocat',
+    });
+    expect(result.isError).toBe(true);
   });
 
   it('opens a resume in the builder and returns the link', async () => {

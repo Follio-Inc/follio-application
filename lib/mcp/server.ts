@@ -36,6 +36,8 @@ export interface McpToolHandlers {
   renameResume: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
   deleteResumes: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
   listDrafts: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
+  getGithubRepos: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
+  getGithubReadme: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
   proposeSummary: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
   proposeExperience: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
   proposeProject: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
@@ -63,6 +65,8 @@ const TOOL_CALLS: Record<
   rename_resume: (handlers, ctx, args) => handlers.renameResume(ctx, args),
   delete_resumes: (handlers, ctx, args) => handlers.deleteResumes(ctx, args),
   list_drafts: (handlers, ctx, args) => handlers.listDrafts(ctx, args),
+  get_github_repos: (handlers, ctx, args) => handlers.getGithubRepos(ctx, args),
+  get_github_readme: (handlers, ctx, args) => handlers.getGithubReadme(ctx, args),
   propose_summary: (handlers, ctx, args) => handlers.proposeSummary(ctx, args),
   propose_experience: (handlers, ctx, args) => handlers.proposeExperience(ctx, args),
   propose_project: (handlers, ctx, args) => handlers.proposeProject(ctx, args),
