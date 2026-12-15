@@ -1,3 +1,4 @@
+import { LinkType } from '@prisma/client';
 import { z } from 'zod';
 
 import {
@@ -7,10 +8,16 @@ import {
   ProposeSummarySchema,
 } from '@/lib/ai-connector/operations';
 import {
+  GetGithubReadmeSchema,
+  GetGithubReposSchema,
+  MAX_GITHUB_REPOS,
+} from '@/lib/ai-connector/github-repos';
+import {
   AnalyzeResumeSchema,
   ListRewriteProposalsSchema,
   ProposeResumeRewriteSchema,
 } from '@/lib/ai-connector/resume-analysis';
+import { ImportResumeSchema, RESUME_IMPORT_LIMITS } from '@/lib/ai-connector/resume-import';
 import {
   ResumeEditSelectionSchema,
   SuggestResumeEditsSchema,
@@ -81,9 +88,11 @@ function defineTool(
   tool: Omit<McpToolDefinition, 'annotations'> & {
     readOnly: boolean;
     destructive?: boolean;
+    /** True when the tool reaches a service outside Follio (like GitHub). */
+    openWorld?: boolean;
   }
 ): McpToolDefinition {
-  const { readOnly, destructive = false, ...rest } = tool;
+  const { readOnly, destructive = false, openWorld = false, ...rest } = tool;
   return {
     ...rest,
     annotations: {
@@ -91,7 +100,7 @@ function defineTool(
       readOnlyHint: readOnly,
       destructiveHint: readOnly ? false : destructive,
       idempotentHint: false,
-      openWorldHint: false,
+      openWorldHint: openWorld,
     },
   };
 }
@@ -135,6 +144,122 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       'Copy one resume into a new resume. Requires resumeId of the source. Optional title for the copy. Returns the new resumeId — use that for later edits. The original is unchanged. Does not switch the resume open in the Follio builder. The copy starts private.',
     inputSchema: withResumeId({
       title: { type: 'string', description: 'Name for the copy, e.g. "Stripe PM".' },
+    }),
+    requiredScope: 'follio.draft',
+    readOnly: false,
+  }),
+  defineTool({
+    name: 'import_resume',
+    title: 'Import a resume file',
+    description:
+      'Create a new Follio resume from a resume file the user shared in this chat (PDF, Word, image or pasted text). Read the file yourself and pass what it says. Copy names, dates, roles and bullets exactly as written: do not invent, reword, improve or fill in anything that is not in the file, and leave out fields the file does not have. Before calling, show the user what you extracted and ask them to confirm. Every role needs a start date: if one is missing, ask the user. Always creates a new resume (no resumeId), so existing resumes and the resume open in the Follio builder do not change. The new resume starts private. Returns resumeId and how many items were imported.',
+    inputSchema: objectSchema({
+      title: {
+        type: 'string',
+        description: 'Name for the new resume. Defaults to "Imported resume".',
+      },
+      profile: objectSchema({
+        firstName: { type: 'string' },
+        middleName: { type: 'string' },
+        lastName: { type: 'string' },
+        headline: { type: 'string', description: 'The title line under the name, if any.' },
+        summary: { type: 'string', description: 'The summary or objective section, if any.' },
+        location: { type: 'string', description: 'e.g. "San Francisco, CA".' },
+      }),
+      contactInfo: objectSchema({
+        email: { type: 'string' },
+        phone: { type: 'string' },
+      }),
+      experiences: {
+        type: 'array',
+        maxItems: RESUME_IMPORT_LIMITS.experiences,
+        description: 'Work experience, in the order the resume lists it.',
+        items: objectSchema(
+          {
+            company: { type: 'string' },
+            role: { type: 'string' },
+            location: { type: 'string' },
+            startDate: { type: 'string', description: 'YYYY-MM, YYYY-MM-DD or YYYY.' },
+            endDate: {
+              type: 'string',
+              description: 'YYYY-MM, YYYY-MM-DD or YYYY. Use "Present" for a current role.',
+            },
+            isCurrent: { type: 'boolean' },
+            bullets: {
+              type: 'array',
+              maxItems: RESUME_IMPORT_LIMITS.bullets,
+              items: { type: 'string' },
+              description: 'The bullet points, word for word.',
+            },
+          },
+          ['company', 'role', 'startDate']
+        ),
+      },
+      educations: {
+        type: 'array',
+        maxItems: RESUME_IMPORT_LIMITS.educations,
+        items: objectSchema(
+          {
+            institution: { type: 'string' },
+            degree: { type: 'string', description: 'e.g. "B.S."' },
+            fieldOfStudy: { type: 'string', description: 'e.g. "Computer Science".' },
+            location: { type: 'string' },
+            startDate: { type: 'string' },
+            endDate: { type: 'string', description: 'Graduation date, or "Present".' },
+            gpa: { type: 'string' },
+          },
+          ['institution']
+        ),
+      },
+      projects: {
+        type: 'array',
+        maxItems: RESUME_IMPORT_LIMITS.projects,
+        items: objectSchema(
+          {
+            name: { type: 'string' },
+            description: { type: 'string' },
+            url: { type: 'string' },
+            technologies: { type: 'array', items: { type: 'string' } },
+            startDate: { type: 'string' },
+            endDate: { type: 'string' },
+          },
+          ['name']
+        ),
+      },
+      skills: {
+        type: 'array',
+        maxItems: RESUME_IMPORT_LIMITS.skills,
+        items: { type: 'string' },
+        description: 'One skill per item, e.g. ["Python", "React"].',
+      },
+      links: {
+        type: 'array',
+        maxItems: RESUME_IMPORT_LIMITS.links,
+        items: objectSchema(
+          {
+            url: { type: 'string', description: 'e.g. "github.com/name" or a full link.' },
+            type: {
+              type: 'string',
+              enum: Object.values(LinkType),
+              description: 'Optional. Guessed from the link when left out.',
+            },
+            label: { type: 'string' },
+          },
+          ['url']
+        ),
+      },
+      certifications: {
+        type: 'array',
+        maxItems: RESUME_IMPORT_LIMITS.certifications,
+        items: objectSchema(
+          {
+            name: { type: 'string' },
+            issuer: { type: 'string' },
+            date: { type: 'string' },
+          },
+          ['name']
+        ),
+      },
     }),
     requiredScope: 'follio.draft',
     readOnly: false,
@@ -247,6 +372,42 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     ),
     requiredScope: 'follio.draft',
     readOnly: false,
+  }),
+  defineTool({
+    name: 'get_github_repos',
+    title: 'List GitHub repos',
+    description: `List a GitHub user's public repositories (most stars first, then most recently updated; no forks or archived repos), to add as projects. Accepts a username, @username, or github.com profile link; ask the user for theirs if you don't know it. Saves nothing. Show the user the repos and let them choose. For each one they pick, call get_github_readme, then propose_project on the resume they named (title, description, url: repoUrl or website, techStack from language and topics), and apply_draft once they confirm. Use get_resume first to skip projects the resume already has. Optional limit: 1–${MAX_GITHUB_REPOS} (default 15).`,
+    inputSchema: objectSchema(
+      {
+        username: { type: 'string', description: 'GitHub username or profile link' },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_GITHUB_REPOS,
+          description: 'How many repos to return (default 15)',
+        },
+      },
+      ['username']
+    ),
+    requiredScope: 'follio.read',
+    readOnly: true,
+    openWorld: true,
+  }),
+  defineTool({
+    name: 'get_github_readme',
+    title: 'Read a GitHub repo README',
+    description:
+      "Read one public repo's README, after the user picks that repo from get_github_repos. Returns readmeSummary (its first paragraph, which Follio's website import uses as the description) and readmeExcerpt (more of the README). Saves nothing. Write the project's description and highlights only from this text and the user's words, then call propose_project. If found is false, ask the user what the project does instead of guessing.",
+    inputSchema: objectSchema(
+      {
+        username: { type: 'string', description: 'GitHub username or profile link' },
+        repo: { type: 'string', description: 'Repo name, as get_github_repos returned it' },
+      },
+      ['username', 'repo']
+    ),
+    requiredScope: 'follio.read',
+    readOnly: true,
+    openWorld: true,
   }),
   defineTool({
     name: 'propose_project',
@@ -493,11 +654,14 @@ export const toolInputSchemas = {
   get_resume: ResumeRefSchema,
   create_resume: CreateResumeSchema,
   clone_resume: CloneResumeSchema,
+  import_resume: ImportResumeSchema,
   download_resume: DownloadResumeSchema,
   open_in_builder: ResumeRefSchema,
   rename_resume: RenameResumeSchema,
   delete_resumes: DeleteResumesSchema,
   list_drafts: ResumeRefSchema,
+  get_github_repos: GetGithubReposSchema,
+  get_github_readme: GetGithubReadmeSchema,
   propose_summary: ProposeSummarySchema.and(ResumeRefSchema),
   propose_experience: ProposeExperienceSchema.and(ResumeRefSchema),
   propose_project: ProposeProjectSchema.and(ResumeRefSchema),

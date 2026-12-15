@@ -963,7 +963,12 @@ describe('drift report integration', { timeout: 30_000 }, () => {
       // with them. `unlisted` holding at 2 and `stale` at [] is the assertion
       // that matters — the benchmark imports the modules it covers, so the
       // graph links it rather than leaving a declared-but-unlinked entry.
-      mapped: 124,
+      // 125 since the GitHub import tools added `__tests__/github-repos.test.ts`,
+      // claimed by `ai-connector-mcp`: `get_github_repos` and
+      // `get_github_readme` are connector tools. `unlisted` holds at 2.
+      // 126 since `import_resume` added `__tests__/resume-import.test.ts`, claimed by
+      // `ai-connector-mcp` for the same reason.
+      mapped: 126,
       // 2 since Phase 2A: `__tests__/agents/runtime.test.ts` and
       // `__tests__/agents/delegation.test.ts`, both of which test the shared
       // lib/agents runtime that no feature claims. Deliberately unlisted —

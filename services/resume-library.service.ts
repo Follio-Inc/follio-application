@@ -603,6 +603,11 @@ export async function createResume(options: {
   sourceProfileId?: string;
   resumeDesign?: unknown;
   activate: boolean;
+  /**
+   * Optional: fills in the new resume's content inside the same transaction, so a failure
+   * leaves no half-made resume behind. Used by the MCP import_resume tool.
+   */
+  populate?: (tx: Prisma.TransactionClient, profileId: string) => Promise<void>;
 }): Promise<CreatedResume> {
   const user = { id: options.userId, email: options.email };
 
@@ -630,6 +635,10 @@ export async function createResume(options: {
         options.title,
         sanitizeResumeDesign(options.resumeDesign)
       );
+    }
+
+    if (options.populate) {
+      await options.populate(tx, created.id);
     }
 
     if (options.activate) {
