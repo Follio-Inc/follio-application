@@ -22,7 +22,18 @@ export const ALIAS_GROUPS: readonly (readonly string[])[] = [
   ['dotnet'],
   ['csharp'],
   ['api', 'apis'],
+  ['golang', 'go'],
 ];
+
+/**
+ * Terms whose lower-case spelling is an ordinary English word, so they only
+ * count when the posting capitalizes them.
+ *
+ * "Go" the language versus "go" the verb is the whole reason this exists:
+ * without the guard, adding Go to the alias groups would turn every "go live"
+ * into a programming-language requirement.
+ */
+export const CASE_SENSITIVE_TERMS: ReadonlySet<string> = new Set(['go']);
 
 export const KEYWORD_PHRASES: readonly string[] = [
   'a b testing',
@@ -221,6 +232,192 @@ export const SHORT_ACRONYMS: ReadonlySet<string> = new Set([
   'TS',
   'UI',
   'UX',
+]);
+
+/**
+ * Phrases a posting uses to introduce a technology it wants.
+ *
+ * Used by the named-technology rule to accept a capitalized word the lexicon
+ * has never heard of. Matched on folded tokens, so "Experience with" and
+ * "experience with" are the same cue.
+ */
+export const TECHNOLOGY_CUES: readonly string[] = [
+  'experience with',
+  'experience in',
+  'experience using',
+  'familiarity with',
+  'proficiency with',
+  'proficiency in',
+  'expertise in',
+  'expertise with',
+  'knowledge of',
+  'working knowledge of',
+  'hands on with',
+  'such as',
+  'exposure to',
+  'background in',
+];
+
+/**
+ * Capitalized words that are not technical skills.
+ *
+ * This is NOT a list of technologies — the point of the named-technology rule
+ * is that it works on terms nobody listed anywhere. It is the opposite: the
+ * recurring capitalized nouns in job postings that would otherwise be mistaken
+ * for products. Months and weekdays, the legal tails of company names, and the
+ * headings postings are built from.
+ */
+export const NON_TECHNICAL_CAPITALS: ReadonlySet<string> = new Set([
+  // Months and weekdays.
+  'january',
+  'february',
+  'march',
+  'april',
+  'may',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+  'sunday',
+  // The legal tail of a company name. A capitalized word immediately before
+  // one of these is part of a company name, not a product.
+  'inc',
+  'llc',
+  'ltd',
+  'limited',
+  'corporation',
+  'corp',
+  'company',
+  'holdings',
+  'group',
+  'partners',
+  'traders',
+  'ventures',
+  // Posting furniture.
+  'about',
+  'overview',
+  'summary',
+  'mission',
+  'vision',
+  'values',
+  'perks',
+  'location',
+  'remote',
+  'hybrid',
+  'onsite',
+  'office',
+  'headquarters',
+  'interviews',
+  'interview',
+  'recruiter',
+  'hiring',
+  'offer',
+  'compensation',
+  'equity',
+  'bonus',
+  'visa',
+  'sponsorship',
+  'relocation',
+]);
+
+/**
+ * The vocabulary job titles are built from.
+ *
+ * A posting repeats its own title: "Senior Platform Engineer" in the
+ * heading, "a senior engineer to own our platform" in the blurb. Two
+ * inference rules then read those words as skills — the repeated-word rule
+ * (any word of five letters or more appearing twice) and the
+ * named-technology rule (a capitalized product-shaped word). The resume
+ * owner is told they are "missing" the keyword Senior.
+ *
+ * These are the words that describe a *position*, never a technology:
+ * seniority levels and role nouns. Matching one of them says nothing about
+ * what anybody can do — every applicant for an engineering job is an
+ * engineer — so they carry no signal even when they do match.
+ *
+ * Scope is deliberately narrow, and it is checked only by the two
+ * inference rules. The curated lexicon is never consulted against this set,
+ * so multi-word technical phrases built from the same words are untouched:
+ * "Google Cloud Platform", "software engineering", "data engineering",
+ * "feature engineering", "information architecture" and "product manager"
+ * are matched by the phrase pass, which runs first and consumes its tokens.
+ *
+ * Kept out on purpose: "architecture", "development", "design", "analysis",
+ * "science", "management". Those name work rather than a job title, and a
+ * posting that repeats them is usually saying something real.
+ */
+export const JOB_TITLE_WORDS: ReadonlySet<string> = new Set([
+  // Seniority and level.
+  'senior',
+  'junior',
+  'principal',
+  'staff',
+  'entry',
+  'associate',
+  'intermediate',
+  'trainee',
+  'apprentice',
+  'graduate',
+  'chief',
+  'deputy',
+  'executive',
+  'president',
+  'officer',
+  'founder',
+  // Role nouns, with the plurals a posting actually writes.
+  'engineer',
+  'engineers',
+  'engineering',
+  'developer',
+  'developers',
+  'manager',
+  'managers',
+  'analyst',
+  'analysts',
+  'scientist',
+  'scientists',
+  'designer',
+  'designers',
+  'architect',
+  'architects',
+  'consultant',
+  'consultants',
+  'specialist',
+  'specialists',
+  'administrator',
+  'administrators',
+  'technician',
+  'technicians',
+  'programmer',
+  'programmers',
+  'coordinator',
+  'coordinators',
+  'director',
+  'directors',
+  'supervisor',
+  'supervisors',
+  'strategist',
+  'practitioner',
+  'generalist',
+  'contractor',
+  'contractors',
+  'freelancer',
+  'professional',
+  'professionals',
+  'intern',
+  'interns',
+  // The noun a title hangs on when the product is the company itself.
+  'platform',
+  'platforms',
 ]);
 
 export const ACRONYM_DENY: ReadonlySet<string> = new Set([

@@ -1,42 +1,57 @@
 /**
- * Local Prisma commands must not run against the production database.
- * Prisma reads `.env`. Next.js also reads `.env.local`, which overrides it.
+ * Local Prisma commands must not run against a hosted database.
+ *
+ * Guards `db:push`, `db:migrate` and `db:seed`. What each of those actually
+ * reads was measured rather than assumed, and the three agree:
+ *
+ *   - `prisma db push` / `prisma migrate dev` load **`.env` only** (the CLI
+ *     prints "Environment variables loaded from .env") and connect to
+ *     `DIRECT_URL`, because the datasource declares `directUrl`. With
+ *     `directUrl` declared and DIRECT_URL unset, Prisma refuses to start.
+ *   - `tsx prisma/seed.ts` loads no env file itself; `@prisma/client` loads
+ *     `.env` when it is imported, and the client connects to `DATABASE_URL`.
+ *   - In every case an already-exported variable wins, because dotenv does not
+ *     overwrite one that is set.
+ *
+ * So `.env.local` and `.env.development.local` are irrelevant here, however
+ * much Next.js cares about them: nothing in these three commands reads them.
+ * This file used to scan `.env.local`, which refused perfectly safe runs
+ * whenever that file held a hosted URL — common, since `vercel env pull`
+ * writes one — while still being blind to a hosted URL arriving through the
+ * process environment or through an unreadable value.
+ *
+ * The decision itself lives in `lib/database-target.ts` so it can be tested.
  */
 
 import { readFileSync } from 'node:fs';
 
-import { remoteDatabaseBlockedReason } from '@/lib/database-target';
+import { localDatabaseGuardFailure, parseEnvFile } from '@/lib/database-target';
 
-function databaseUrlsFromFile(path: string): string[] {
+function read(path: string): string {
   try {
-    const text = readFileSync(path, 'utf8');
-    const urls: string[] = [];
-    for (const key of ['DATABASE_URL', 'DIRECT_URL']) {
-      const match = text.match(new RegExp(`^${key}=(.*)$`, 'm'));
-      if (!match) continue;
-      urls.push(match[1].trim().replace(/^['"]|['"]$/g, ''));
-    }
-    return urls;
+    return readFileSync(path, 'utf8');
   } catch {
-    return [];
+    return '';
   }
 }
 
-const candidates = [
-  process.env.DATABASE_URL,
-  process.env.DIRECT_URL,
-  ...databaseUrlsFromFile('.env'),
-  ...databaseUrlsFromFile('.env.local'),
-];
+/**
+ * Whether the datasource declares `directUrl`. When it does, DIRECT_URL has to
+ * resolve to something local; when it does not, Prisma never looks at it.
+ */
+function schemaDeclaresDirectUrl(): boolean {
+  return /^\s*directUrl\s*=/m.test(read('prisma/schema.prisma'));
+}
 
-for (const databaseUrl of candidates) {
-  const reason = remoteDatabaseBlockedReason({
-    nodeEnv: process.env.NODE_ENV,
-    databaseUrl,
-    allowRemoteDatabase: process.env.ALLOW_REMOTE_DATABASE,
-  });
-  if (reason) {
-    console.error(reason);
-    process.exit(1);
-  }
+const failure = localDatabaseGuardFailure({
+  nodeEnv: process.env.NODE_ENV,
+  allowRemoteDatabase: process.env.ALLOW_REMOTE_DATABASE,
+  processEnv: process.env,
+  envFile: parseEnvFile(read('.env')),
+  requireDirectUrl: schemaDeclaresDirectUrl(),
+});
+
+if (failure) {
+  console.error(failure);
+  process.exit(1);
 }

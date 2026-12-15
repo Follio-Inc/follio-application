@@ -9,10 +9,16 @@
 import {
   ACRONYM_DENY,
   ALIAS_GROUPS,
+  CASE_SENSITIVE_TERMS,
+  JOB_TITLE_WORDS,
   KEYWORD_PHRASES,
   KEYWORD_TERMS,
+  NON_TECHNICAL_CAPITALS,
   SHORT_ACRONYMS,
+  TECHNOLOGY_CUES,
 } from './keyword-lexicon';
+import type { RequirementImportance } from '@/services/ai/job-requirements/types';
+import { KEYWORD_COVERAGE_BASIS } from './types';
 import type { JobKeyword, KeywordMatch } from './types';
 
 const MAX_KEYWORDS = 40;
@@ -227,6 +233,59 @@ interface FoundKeyword {
   label: string;
   index: number;
   rank: number;
+  importance: RequirementImportance;
+}
+
+/**
+ * Where a posting stops listing what it requires and starts listing what it
+ * would merely like. Checked in this order, so "Preferred qualifications"
+ * reads as preferred rather than as a qualifications heading.
+ */
+const PREFERRED_HEADING =
+  /^[\s*\-•·]*(?:preferred|nice[-\s]to[-\s]have|nice[-\s]to[-\s]haves|bonus|desirable|desired|optional|pluses|good[-\s]to[-\s]have)\b/i;
+
+const REQUIRED_HEADING =
+  /^[\s*\-•·]*(?:requirements?|required|minimum|basic|must[-\s]have|must[-\s]haves|qualifications|responsibilities|what\s+you)\b/i;
+
+interface ImportanceRegion {
+  /** Character offset where this region starts. */
+  start: number;
+  importance: RequirementImportance;
+}
+
+/**
+ * Read the posting's own headings to tell required from preferred.
+ *
+ * Deterministic and structural: no model is asked. A posting with no headings
+ * yields one region, and everything in it counts as required — the safe
+ * reading, because under-stating a requirement is the costlier mistake.
+ */
+function importanceRegions(text: string): ImportanceRegion[] {
+  const regions: ImportanceRegion[] = [{ start: 0, importance: 'required' }];
+  let offset = 0;
+
+  for (const line of text.split('\n')) {
+    const importance: RequirementImportance | null = PREFERRED_HEADING.test(line)
+      ? 'preferred'
+      : REQUIRED_HEADING.test(line)
+        ? 'required'
+        : null;
+    if (importance && regions[regions.length - 1]?.importance !== importance) {
+      regions.push({ start: offset, importance });
+    }
+    offset += line.length + 1;
+  }
+
+  return regions;
+}
+
+function importanceAt(regions: readonly ImportanceRegion[], index: number): RequirementImportance {
+  let importance: RequirementImportance = 'required';
+  for (const region of regions) {
+    if (region.start > index) break;
+    importance = region.importance;
+  }
+  return importance;
 }
 
 function foldToken(raw: string): string {
@@ -271,13 +330,132 @@ function acronymId(raw: string): string | null {
   return aliasToId.get(fold) ?? fold;
 }
 
-function degreeId(raw: string): string | null {
-  const dottedOrCaps = raw.includes('.') || raw === raw.toUpperCase();
-  if (!dottedOrCaps) return null;
+function isDegreeAbbreviation(raw: string): boolean {
+  return /^(?:b\.?s\.?|m\.?s\.?|ph\.?d\.?)$/i.test(raw);
+}
+
+/**
+ * Read a degree abbreviation, or null when the letters mean something else.
+ *
+ * "MS" is only a Master of Science when it is not introducing a product name.
+ * "MS Teams", "MS Office" and "MS SQL" all begin with the same two letters as
+ * a master's degree, and reporting those as a degree the posting asks for is a
+ * flat error. A dotted form ("M.S.") is unambiguous, and a following "in" or a
+ * second degree abbreviation ("BS/MS in CS") settles the rest.
+ */
+function degreeId(raw: string, next: Token | undefined): string | null {
+  const dotted = raw.includes('.');
+  if (!dotted && raw !== raw.toUpperCase()) return null;
+  if (!isDegreeAbbreviation(raw)) return null;
+
+  if (!dotted && next) {
+    const followsProperNoun = /^[A-Z]/.test(next.raw);
+    const settled = next.fold === 'in' || isDegreeAbbreviation(next.raw);
+    if (followsProperNoun && !settled) return null;
+  }
+
   if (/^b\.?s\.?$/i.test(raw)) return 'bachelors';
   if (/^m\.?s\.?$/i.test(raw)) return 'masters';
-  if (/^ph\.?d\.?$/i.test(raw)) return 'phd';
-  return null;
+  return 'phd';
+}
+
+// ---------------------------------------------------------------------------
+// Named technologies the lexicon has never heard of
+// ---------------------------------------------------------------------------
+
+/**
+ * A capitalized word that could name a product: "Pulumi", not "PULUMI"
+ * (an acronym, handled above), "pulumi" (no signal) or "openTelemetry"
+ * (camel case, handled above).
+ */
+function looksLikeProductName(raw: string): boolean {
+  return /^[A-Z][a-z][A-Za-z0-9]*$/.test(raw);
+}
+
+function isTechnologyCandidate(token: Token, next: Token | undefined): boolean {
+  if (!looksLikeProductName(token.raw)) return false;
+  if (token.fold.length < 3) return false;
+  if (STOPWORDS.has(token.fold) || NON_TECHNICAL_CAPITALS.has(token.fold)) return false;
+  // "Senior Platform Engineer" is three capitalized words in a row. Without
+  // this, a posting that also lists three real products makes the title
+  // indistinguishable from the list.
+  if (JOB_TITLE_WORDS.has(token.fold)) return false;
+  // "Contoso Limited", "Northwind Traders": the second word marks the first as
+  // part of an organisation's name rather than a product.
+  return !(next && NON_TECHNICAL_CAPITALS.has(next.fold));
+}
+
+/** Whether only a list separator sits between two tokens. */
+function separatedByListPunctuation(text: string, left: Token, right: Token): boolean {
+  const gap = text.slice(left.index + left.raw.length, right.index);
+  return /^\s*[,/&]?\s*(?:and|or)?\s*$/i.test(gap) && /[,/&]|\b(?:and|or)\b/i.test(gap);
+}
+
+/** Whether a technology cue phrase ends immediately before this token. */
+function followsTechnologyCue(tokens: readonly Token[], position: number): boolean {
+  for (const cue of TECHNOLOGY_CUES) {
+    const words = cue.split(' ');
+    if (position < words.length) continue;
+    const window = tokens.slice(position - words.length, position).map((token) => token.fold);
+    if (window.every((fold, offset) => fold === words[offset])) return true;
+  }
+  return false;
+}
+
+/**
+ * Technologies a posting names plainly, found without a word list.
+ *
+ * Two structural signals, both of which a posting supplies on purpose:
+ *
+ * 1. An enumeration. "Pulumi, Istio, Envoy, Flink and Temporal" is a list of
+ *    products because of how it is punctuated, whatever the products are. A
+ *    run of three or more single capitalized words joined only by commas,
+ *    slashes, "and" or "or" qualifies; two is not enough, which is what keeps
+ *    "January and February" and "Northwind Traders and Contoso Limited" out.
+ * 2. A cue phrase. "Experience with Pulumi" says what the posting wants about
+ *    the next word, however rare that word is.
+ *
+ * This is deliberately NOT "extract every capitalized word": a capitalized
+ * word with neither signal is ignored, so company names, places and headings
+ * do not become skills. The cost is recall on technologies a posting mentions
+ * once, in passing, in lower case — those stay invisible.
+ */
+const ENUMERATION_RUN = 3;
+
+function namedTechnologies(text: string, tokens: readonly Token[]): Set<number> {
+  const accepted = new Set<number>();
+  const candidates: number[] = [];
+  tokens.forEach((token, index) => {
+    if (isTechnologyCandidate(token, tokens[index + 1])) candidates.push(index);
+  });
+
+  // Chain over the candidates themselves, not over neighbouring tokens: the
+  // "and" in "Cilium and Nomad" is a token of its own, so adjacency has to be
+  // read from the text between two candidates rather than from their indexes.
+  let run: number[] = [];
+  const closeRun = () => {
+    if (run.length >= ENUMERATION_RUN) for (const member of run) accepted.add(member);
+    run = [];
+  };
+
+  for (const position of candidates) {
+    const previous = run[run.length - 1];
+    const left = previous === undefined ? undefined : tokens[previous];
+    const right = tokens[position];
+    if (left && right && separatedByListPunctuation(text, left, right)) {
+      run.push(position);
+      continue;
+    }
+    closeRun();
+    run = [position];
+  }
+  closeRun();
+
+  for (const position of candidates) {
+    if (followsTechnologyCue(tokens, position)) accepted.add(position);
+  }
+
+  return accepted;
 }
 
 function symbolId(raw: string): string | null {
@@ -297,6 +475,8 @@ function phraseLabel(text: string, slice: Token[]): string {
 
 function extractKeywords(text: string): FoundKeyword[] {
   const tokens = tokenize(text);
+  const regions = importanceRegions(text);
+  const technologies = namedTechnologies(text, tokens);
   const found = new Map<string, FoundKeyword>();
   const consumed = new Set<number>();
 
@@ -305,13 +485,16 @@ function extractKeywords(text: string): FoundKeyword[] {
     if (!id || !clean || clean.length > 48 || STOPWORDS.has(id)) return;
     const existing = found.get(id);
     if (!existing) {
-      found.set(id, { id, label: clean, index, rank });
+      found.set(id, { id, label: clean, index, rank, importance: importanceAt(regions, index) });
       return;
     }
     if (index < existing.index) {
       existing.index = index;
       existing.label = clean;
     }
+    // Required wins over preferred wherever a term is named twice, matching
+    // how `parseJobRequirements` merges the same term from two sections.
+    if (importanceAt(regions, index) === 'required') existing.importance = 'required';
     if (rank > existing.rank) existing.rank = rank;
   };
 
@@ -327,26 +510,26 @@ function extractKeywords(text: string): FoundKeyword[] {
     }
   }
 
-  for (const token of tokens) {
-    if (consumed.has(token.index)) continue;
+  tokens.forEach((token, position) => {
+    if (consumed.has(token.index)) return;
     const symbol = symbolId(token.raw);
     if (symbol) {
       consider(symbol, token.raw, token.index, 3);
       consumed.add(token.index);
-      continue;
+      return;
     }
-    const degree = degreeId(token.raw);
+    const degree = degreeId(token.raw, tokens[position + 1]);
     if (degree) {
       consider(degree, token.raw, token.index, 3);
       consumed.add(token.index);
-      continue;
+      return;
     }
     const acronym = acronymId(token.raw);
     if (acronym) {
       consider(acronym, token.raw, token.index, 3);
       consumed.add(token.index);
     }
-  }
+  });
 
   for (const token of tokens) {
     if (consumed.has(token.index) || token.fold.length < 2) continue;
@@ -360,13 +543,30 @@ function extractKeywords(text: string): FoundKeyword[] {
     if (consumed.has(token.index) || token.fold.length < 2) continue;
     const id = canonical(token.fold);
     if (!id) continue;
+    // "Go" is a language; "go" is a verb. A case-sensitive term only counts
+    // when the posting capitalizes it.
+    if (CASE_SENSITIVE_TERMS.has(token.fold) && !/^[A-Z]/.test(token.raw)) continue;
     consider(id, token.raw, token.index, 2);
     consumed.add(token.index);
   }
 
+  // Products the lexicon has never heard of, found from how the posting is
+  // written rather than from a list. Ranked below known terms so the keyword
+  // cap still favours terms the application can reason about.
+  tokens.forEach((token, position) => {
+    if (consumed.has(token.index) || !technologies.has(position)) return;
+    consider(canonical(token.fold) ?? token.fold, token.raw, token.index, 2);
+    consumed.add(token.index);
+  });
+
   const counts = new Map<string, { count: number; token: Token }>();
   for (const token of tokens) {
     if (consumed.has(token.index) || token.fold.length < 5 || STOPWORDS.has(token.fold)) continue;
+    // A posting names its own title twice — in the heading and in the blurb
+    // — which is exactly the shape this rule looks for. Checked here rather
+    // than in STOPWORDS so the reason stays legible: these words are not
+    // noise in prose, they are noise as *skills*.
+    if (JOB_TITLE_WORDS.has(token.fold)) continue;
     const bucket = counts.get(token.fold);
     if (bucket) bucket.count += 1;
     else counts.set(token.fold, { count: 1, token });
@@ -425,6 +625,9 @@ export function matchKeywords(resumeText: string, jobText: string): KeywordMatch
   return {
     jobCoverage: coverage(job.present.length, jobKeywords.length),
     resumeCoverage: coverage(resume.present.length, resumeKeywords.length),
+    detectedJobKeywords: jobKeywords.length,
+    detectedResumeKeywords: resumeKeywords.length,
+    basis: KEYWORD_COVERAGE_BASIS,
     presentOnResume: job.present,
     missingFromResume: job.absent,
     presentInJob: resume.present,
@@ -434,7 +637,11 @@ export function matchKeywords(resumeText: string, jobText: string): KeywordMatch
 
 /** The keywords a posting asks for, in posting order. */
 export function readJobKeywords(jobText: string): JobKeyword[] {
-  return extractKeywords(jobText).map(({ id, label }) => ({ id, label }));
+  return extractKeywords(jobText).map(({ id, label, importance }) => ({
+    id,
+    label,
+    importance,
+  }));
 }
 
 /** Which of `keywords` appear in `text`, as the posting writes them. */

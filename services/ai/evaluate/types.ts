@@ -12,10 +12,24 @@ import type { RequirementImportance, RequirementKind } from '@/services/ai/job-r
  * and Kubernetes. A shorter word does not count for a longer one.
  */
 export interface KeywordMatch {
-  /** Share of job keywords found on the resume, 0–100. Null when the job has none. */
+  /**
+   * Share of the **detected** job keywords found on the resume, 0–100. Null
+   * when the job has none.
+   *
+   * The denominator is `detectedJobKeywords`, not the number of things the
+   * posting asks for: no code here knows that number. Show this figure with
+   * its denominator, never on its own — "100%" over three detected keywords
+   * says nothing about a posting that named thirty.
+   */
   jobCoverage: number | null;
-  /** Share of resume keywords found in the job, 0–100. Null when the resume has none. */
+  /** Share of the detected resume keywords found in the job, 0–100. Null when the resume has none. */
   resumeCoverage: number | null;
+  /** The denominator behind `jobCoverage`: how many job keywords were detected. */
+  detectedJobKeywords: number;
+  /** The denominator behind `resumeCoverage`. */
+  detectedResumeKeywords: number;
+  /** What the percentages are and are not. Safe to surface verbatim. */
+  basis: string;
   /** Job keywords found on the resume, in job order. */
   presentOnResume: string[];
   /** Job keywords missing from the resume, in job order. */
@@ -26,10 +40,22 @@ export interface KeywordMatch {
   onlyOnResume: string[];
 }
 
+/**
+ * Why a keyword percentage is not a verdict on a posting. Stated once, carried
+ * on every `KeywordMatch` so it reaches whoever reads the number.
+ */
+export const KEYWORD_COVERAGE_BASIS =
+  'This percentage is the share of the keywords detected in the job description that also ' +
+  'appear on the resume. Detection is lexical, so a posting can ask for things it does not ' +
+  'detect; the figure describes the detected keywords only, never the whole posting.';
+
 export function emptyKeywordMatch(): KeywordMatch {
   return {
     jobCoverage: null,
     resumeCoverage: null,
+    detectedJobKeywords: 0,
+    detectedResumeKeywords: 0,
+    basis: KEYWORD_COVERAGE_BASIS,
     presentOnResume: [],
     missingFromResume: [],
     presentInJob: [],
@@ -44,6 +70,12 @@ export interface JobKeyword {
   label: string;
   /** Written forms to look for. Defaults to the alias group of `id`. */
   forms?: readonly string[];
+  /**
+   * Whether the posting lists this under what it requires or under what it
+   * would prefer, read from the posting's own headings. Absent when the
+   * keyword did not come from a posting.
+   */
+  importance?: RequirementImportance;
 }
 
 /** What one resume line shows, read the way a resume writer grades it. */
