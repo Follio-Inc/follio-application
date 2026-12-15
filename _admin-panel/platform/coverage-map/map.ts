@@ -795,6 +795,8 @@ export const COVERAGE_MAP: PlatformFeature[] = [
       // The read-only `get_github_repos` and `get_github_readme` tools: their
       // input checks, the repo view, and the GitHub error messages.
       '__tests__/github-repos.test.ts',
+      // The `import_resume` tool: its input checks and the writes into the new resume.
+      '__tests__/resume-import.test.ts',
       '__tests__/oauth-redirect.test.ts',
       '__tests__/resume-evaluate.test.ts',
       '__tests__/resume-target.test.ts',

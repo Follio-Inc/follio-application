@@ -23,6 +23,11 @@ import type {
   ProposeResumeRewriteInput,
 } from '@/lib/ai-connector/resume-analysis';
 import {
+  type ImportedCounts,
+  type ImportResumeInput,
+  writeImportedResume,
+} from '@/lib/ai-connector/resume-import';
+import {
   applyMessage,
   selectForApply,
   suggestionMessage,
@@ -217,6 +222,31 @@ export async function cloneConnectorResume(userId: string, resumeRef: string, ti
     created,
     `Cloned “${source.title}”. Pass this resumeId on later tools. The original is unchanged. The copy is private and was not switched in the Follio builder.`,
     { sourceResumeId: source.resumeId, sourceTitle: source.title }
+  );
+}
+
+/**
+ * A new resume filled from a resume file the user shared with the assistant. The assistant reads
+ * the file; this only saves what it passes. Always a new resume, so nothing the user already has
+ * changes, and the resume, its sections and its content are saved in one transaction.
+ */
+export async function importConnectorResume(userId: string, input: ImportResumeInput) {
+  const user = await connectorUser(userId);
+  let counts: ImportedCounts | undefined;
+  const created = await createResume({
+    userId: user.id,
+    email: user.email,
+    strategy: 'BLANK',
+    title: input.title ?? 'Imported resume',
+    activate: false,
+    populate: async (tx, profileId) => {
+      counts = await writeImportedResume(tx, profileId, input);
+    },
+  });
+  return createdResumeView(
+    created,
+    'Imported into a new resume. Tell the user what was added (imported counts) and that it is private and was not switched in the Follio builder. Mention anything from the file you left out. To make changes, use the edit tools with this resumeId. Offer open_in_builder if they want to see it on Follio.',
+    { imported: counts }
   );
 }
 
@@ -833,6 +863,8 @@ export const aiConnectorHandlers = {
       (input as ResumeToolInput).resumeId,
       (input as { title?: string }).title
     ),
+  importResume: (ctx: { userId: string }, input: unknown) =>
+    importConnectorResume(ctx.userId, input as ImportResumeInput),
   downloadResume: (ctx: { userId: string }, input: unknown) =>
     downloadConnectorResume(ctx.userId, input as DownloadResumeInput),
   openInBuilder: (ctx: { userId: string }, input: unknown) =>

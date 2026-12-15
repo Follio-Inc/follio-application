@@ -205,10 +205,10 @@ beforeEach(() => {
 describe('the MCP tool catalog', () => {
   const tool = MCP_TOOLS.find((entry) => entry.name === 'list_rewrite_proposals');
 
-  it('registers the tool and raises the catalog to twenty-four', () => {
+  it('registers the tool and raises the catalog to twenty-five', () => {
     expect(tool).toBeDefined();
-    expect(MCP_TOOLS).toHaveLength(24);
-    expect(Object.keys(toolInputSchemas)).toHaveLength(24);
+    expect(MCP_TOOLS).toHaveLength(25);
+    expect(Object.keys(toolInputSchemas)).toHaveLength(25);
   });
 
   it('asks only for read, never draft or apply', () => {
@@ -448,7 +448,7 @@ describe('dispatch through the MCP server', () => {
     { get: (t, k) => (k in t ? (t as never)[k] : async () => ({})) }
   ) as unknown as McpToolHandlers;
 
-  it('lists the tool among twenty-four', async () => {
+  it('lists the tool among twenty-five', async () => {
     const { send } = createTestMcp(handlers, ctxWith(['follio.read']));
     const listed = await send(
       { jsonrpc: '2.0', id: 1, method: 'tools/list' },
@@ -456,7 +456,7 @@ describe('dispatch through the MCP server', () => {
     );
 
     const names = (listed.body?.result.tools as Array<{ name: string }>).map((t) => t.name);
-    expect(names).toHaveLength(24);
+    expect(names).toHaveLength(25);
     expect(names).toContain('list_rewrite_proposals');
   });
 

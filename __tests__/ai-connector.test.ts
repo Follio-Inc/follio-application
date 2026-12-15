@@ -242,6 +242,7 @@ describe('MCP protocol', () => {
     getResume: async () => ({ handle: 'alex' }),
     createResume: async () => ({ resumeId: 'p2', title: 'New' }),
     cloneResume: async () => ({ resumeId: 'p3', title: 'Stripe PM' }),
+    importResume: async (_ctx: unknown, input: unknown) => ({ resumeId: 'p4', input }),
     downloadResume: async (_ctx, input) => ({
       downloadUrl: 'https://follio.app/api/export/alex/pdf',
       input,
@@ -276,6 +277,7 @@ describe('MCP protocol', () => {
       'get_resume',
       'create_resume',
       'clone_resume',
+      'import_resume',
       'download_resume',
       'open_in_builder',
       'rename_resume',
@@ -299,13 +301,14 @@ describe('MCP protocol', () => {
     ]);
   });
 
-  it('requires resumeId on every tool except list, create, delete, and the GitHub tools', () => {
+  it('requires resumeId on every tool except list, create, import, delete, and the GitHub tools', () => {
     for (const tool of MCP_TOOLS) {
       // delete_resumes takes a list of resumes, each with its own resumeId; the GitHub tools
       // read GitHub, not a resume.
       const noResumeId = [
         'list_resumes',
         'create_resume',
+        'import_resume',
         'delete_resumes',
         'get_github_repos',
         'get_github_readme',
@@ -350,6 +353,23 @@ describe('MCP protocol', () => {
     const result = await callTool('create_resume', { title: 'Stripe PM' });
     expect(result.isError).toBeUndefined();
     expect(result.content[0].text).toContain('p2');
+  });
+
+  it('imports a resume file into a new resume, adding https:// to bare links', async () => {
+    const result = await callTool('import_resume', {
+      profile: { firstName: 'Ada' },
+      experiences: [{ company: 'A', role: 'B', startDate: '2024-01', endDate: 'Present' }],
+      links: [{ url: 'github.com/ada' }],
+    });
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).toContain('p4');
+    expect(result.content[0].text).toContain('https://github.com/ada');
+  });
+
+  it('refuses an import with nothing in it', async () => {
+    const result = await callTool('import_resume', { skills: ['Python'] });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('Nothing to import');
   });
 
   it('refuses to clone without a source resumeId', async () => {

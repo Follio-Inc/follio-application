@@ -204,10 +204,10 @@ describe('the MCP tool catalog', () => {
   const tool = MCP_TOOLS.find((entry) => entry.name === 'analyze_resume');
 
   // 19 pre-existing + analyze_resume (Phase 1) + propose_resume_rewrite (2A)
-  // + list_rewrite_proposals (2B) + get_github_repos and get_github_readme.
-  it('exposes twenty-four tools, this one among them', () => {
-    expect(MCP_TOOLS).toHaveLength(24);
-    expect(Object.keys(toolInputSchemas)).toHaveLength(24);
+  // + list_rewrite_proposals (2B) + get_github_repos and get_github_readme + import_resume.
+  it('exposes twenty-five tools, this one among them', () => {
+    expect(MCP_TOOLS).toHaveLength(25);
+    expect(Object.keys(toolInputSchemas)).toHaveLength(25);
   });
 
   it('leaves every pre-existing tool registered', () => {
@@ -290,6 +290,7 @@ describe('dispatch through the MCP server', () => {
     getResume: async () => ({}),
     createResume: async () => ({}),
     cloneResume: async () => ({}),
+    importResume: async () => ({}),
     downloadResume: async () => ({}),
     openInBuilder: async () => ({}),
     renameResume: async () => ({}),
@@ -310,13 +311,13 @@ describe('dispatch through the MCP server', () => {
 
   const { send, callTool } = createTestMcp(handlers, ctx);
 
-  it('lists analyze_resume among twenty-four tools', async () => {
+  it('lists analyze_resume among twenty-five tools', async () => {
     const reply = await send(
       { jsonrpc: '2.0', id: 1, method: 'tools/list' },
       { headers: { 'mcp-protocol-version': '2025-06-18' } }
     );
     const names = (reply.body?.result.tools as Array<{ name: string }>).map((t) => t.name);
-    expect(names).toHaveLength(24);
+    expect(names).toHaveLength(25);
     expect(names).toContain('analyze_resume');
   });
 
