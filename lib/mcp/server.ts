@@ -3,6 +3,7 @@ import {
   McpServer,
   type AuthInfo,
   type CallToolResult,
+  type ServerContext,
   type StandardSchemaWithJSON,
 } from '@modelcontextprotocol/server';
 import type { z } from 'zod';
@@ -23,6 +24,23 @@ export interface McpAuthContext {
   clerkId: string;
   scopes: string[];
   clientLabel: string | null;
+}
+
+/**
+ * Everything a tool needs beyond its arguments and the caller's identity.
+ *
+ * Only the two tools that spend money take it, and both take it optionally, so
+ * the other twenty handler signatures are untouched and a fake that ignores it
+ * still satisfies the interface.
+ */
+export interface McpExecutionContext {
+  /**
+   * Fires when the caller gives up — the SDK surfaces this on every tool
+   * invocation, from `notifications/cancelled` or from the transport dropping
+   * the request. Passed straight to the agent runtime, which already
+   * propagates it to delegated children.
+   */
+  signal?: AbortSignal;
 }
 
 /** The work behind each tool. The app passes `aiConnectorHandlers`; tests pass fakes. */
@@ -46,13 +64,29 @@ export interface McpToolHandlers {
   applyResumeEdits: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
   undoResumeEdits: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
   listResumeEdits: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
+  analyzeResume: (
+    ctx: McpAuthContext,
+    input: unknown,
+    exec?: McpExecutionContext
+  ) => Promise<unknown>;
+  proposeResumeRewrite: (
+    ctx: McpAuthContext,
+    input: unknown,
+    exec?: McpExecutionContext
+  ) => Promise<unknown>;
+  listRewriteProposals: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
 }
 
 //CONNECTING TO THE SDK. this file became necessary when we imlpemented MCP SDK
 
 const TOOL_CALLS: Record<
   McpToolName,
-  (handlers: McpToolHandlers, ctx: McpAuthContext, args: unknown) => Promise<unknown>
+  (
+    handlers: McpToolHandlers,
+    ctx: McpAuthContext,
+    args: unknown,
+    exec: McpExecutionContext
+  ) => Promise<unknown>
 > = {
   list_resumes: (handlers, ctx) => handlers.listResumes(ctx),
   get_resume: (handlers, ctx, args) => handlers.getResume(ctx, args),
@@ -73,6 +107,13 @@ const TOOL_CALLS: Record<
   apply_resume_edits: (handlers, ctx, args) => handlers.applyResumeEdits(ctx, args),
   undo_resume_edits: (handlers, ctx, args) => handlers.undoResumeEdits(ctx, args),
   list_resume_edits: (handlers, ctx, args) => handlers.listResumeEdits(ctx, args),
+  // The two that run agents, and so the two worth stopping when the caller
+  // has gone away. The rest are database reads and writes that finish in
+  // milliseconds; threading a signal through them would buy nothing.
+  analyze_resume: (handlers, ctx, args, exec) => handlers.analyzeResume(ctx, args, exec),
+  propose_resume_rewrite: (handlers, ctx, args, exec) =>
+    handlers.proposeResumeRewrite(ctx, args, exec),
+  list_rewrite_proposals: (handlers, ctx, args) => handlers.listRewriteProposals(ctx, args),
 };
 
 function toolResult(payload: unknown, isError = false): CallToolResult {
@@ -120,8 +161,10 @@ export function createFollioMcpServer(ctx: McpAuthContext, handlers: McpToolHand
         // NOTE: Tools with a page (an MCP App) point to it here; see lib/mcp/apps/pages.ts.
         ...(tool.ui ? { _meta: toolUiMeta(tool.ui) } : {}), // toolUIMeta is located in lib/mcp/apps/pages.ts:19
       },
-      // The SDK has already checked the input against the schema.
-      async (args: unknown) => {
+      // The SDK has already checked the input against the schema, and passes
+      // the per-request context as the second argument — that is where the
+      // cancellation signal lives.
+      async (args: unknown, mcpCtx: ServerContext) => {
         if (!hasScope(ctx.scopes, tool.requiredScope)) {
           return toolResult(
             `This connection does not include the “${tool.requiredScope}” permission.`,
@@ -129,7 +172,9 @@ export function createFollioMcpServer(ctx: McpAuthContext, handlers: McpToolHand
           );
         }
         try {
-          return toolResult(await TOOL_CALLS[name](handlers, ctx, args));
+          return toolResult(
+            await TOOL_CALLS[name](handlers, ctx, args, { signal: mcpCtx.mcpReq.signal })
+          );
         } catch (error) {
           return toolResult(error instanceof Error ? error.message : 'Internal error', true);
         }

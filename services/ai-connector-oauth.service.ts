@@ -126,7 +126,17 @@ export async function exchangeAuthorizationCode(options: {
   });
 
   const accessToken = generateAccessToken();
-  const scopes = uniqueScopes(parseScopeString(record.scopes.join(' ')));
+
+  // Filter the stored grant; do not re-parse it. `parseScopeString` is a
+  // *request* parser and has a default branch: handed an empty string it
+  // returns every scope. Running a stored grant back through it means a code
+  // that somehow carried no scopes would be exchanged for a full-access token
+  // — silent escalation out of an empty list. Filtering instead keeps empty
+  // meaning empty, and the exchange then fails closed.
+  const scopes = uniqueScopes(record.scopes);
+  if (scopes.length === 0) {
+    throw Errors.unauthorized('Authorization code carries no usable scope');
+  }
 
   await db.aiConnectorToken.create({
     data: {

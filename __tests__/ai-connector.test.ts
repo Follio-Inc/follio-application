@@ -16,7 +16,7 @@ import {
 import { isAllowedRedirectUri, redirectUriMatches } from '@/lib/ai-connector/oauth-register';
 import { toConnectorProfileView } from '@/lib/ai-connector/profile-view';
 import { verifyPkceS256 } from '@/lib/ai-connector/pkce';
-import { hasScope, parseScopeString } from '@/lib/ai-connector/scopes';
+import { hasScope, parseScopeString, uniqueScopes } from '@/lib/ai-connector/scopes';
 import type { McpAuthContext, McpToolHandlers } from '@/lib/mcp/server';
 import { MCP_TOOLS } from '@/lib/mcp/tools';
 
@@ -46,9 +46,41 @@ describe('scopes', () => {
     expect(parseScopeString('follio.read email')).toEqual(['follio.read']);
   });
 
+  it('grants only read when a client names no scope Follio knows', () => {
+    // Regression: these used to fall through to the full set, handing
+    // follio.apply (delete a resume, apply a draft) to a client that asked
+    // for neither. Least privilege: the weakest scope, not the strongest.
+    expect(parseScopeString('openid email')).toEqual(['follio.read']);
+    expect(parseScopeString('profile')).toEqual(['follio.read']);
+  });
+
+  it('still applies the full default when no scope is requested at all', () => {
+    // Unchanged on purpose: the consent screen renders exactly these and the
+    // user presses Allow, so nothing is granted that they were not shown.
+    expect(parseScopeString(undefined)).toEqual(['follio.read', 'follio.draft', 'follio.apply']);
+    expect(parseScopeString('   ')).toEqual(['follio.read', 'follio.draft', 'follio.apply']);
+  });
+
   it('checks granted scopes', () => {
     expect(hasScope(['follio.read'], 'follio.read')).toBe(true);
     expect(hasScope(['follio.read'], 'follio.apply')).toBe(false);
+  });
+
+  it('never invents a scope when filtering a grant that has already been made', () => {
+    // The difference that matters between the two functions. A *request*
+    // naming nothing gets a default; a *stored grant* naming nothing stays
+    // nothing. Token exchange filters, so an empty or junk scope list on an
+    // authorization code can never become full access.
+    expect(uniqueScopes([])).toEqual([]);
+    expect(uniqueScopes(['openid', 'email'])).toEqual([]);
+    expect(uniqueScopes(['follio.apply', 'follio.read'])).toEqual(['follio.read', 'follio.apply']);
+    expect(uniqueScopes(['follio.read', 'follio.read'])).toEqual(['follio.read']);
+  });
+
+  it('keeps the two functions from being swapped for one another', () => {
+    // parseScopeString('') is the full default; uniqueScopes([]) is empty.
+    // If these ever agree, the escalation path this guards is back.
+    expect(parseScopeString('')).not.toEqual(uniqueScopes([]));
   });
 });
 
@@ -228,6 +260,9 @@ describe('MCP protocol', () => {
     applyResumeEdits: async () => ({ message: 'Applied 1 change' }),
     undoResumeEdits: async () => ({ message: 'Undid 1 change' }),
     listResumeEdits: async () => ({ sessions: [] }),
+    analyzeResume: async () => ({ summary: 'Reads as a backend resume.' }),
+    proposeResumeRewrite: async () => ({ batchId: 'batch_1', proposals: [] }),
+    listRewriteProposals: async () => ({ batches: [], proposals: [] }),
   };
 
   // Through the real SDK handler, as /api/mcp serves it after the token check.
@@ -253,6 +288,9 @@ describe('MCP protocol', () => {
       'suggest_resume_edits',
       'apply_resume_edits',
       'undo_resume_edits',
+      'analyze_resume',
+      'propose_resume_rewrite',
+      'list_rewrite_proposals',
       'list_resume_edits',
     ]);
   });

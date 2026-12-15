@@ -28,9 +28,9 @@ import { z } from 'zod';
 import { defineTool } from '@/lib/agents/define-tool';
 import { buildResumeCorpus, type ProfileForMatch } from '@/lib/jd-match/build-resume-corpus';
 import { inferJobTitleHint, scoreResumeAgainstJd } from '@/lib/jd-match/score';
-import { extractKeywordCandidates, normalizeToken } from '@/lib/jd-match/tokenize';
 import { evaluateRoleCoverage } from '@/lib/role-profiles/evaluate';
 import { resolveRoleProfile } from '@/lib/role-profiles/profiles';
+import { hasTerm, indexText, readJobKeywords, termForms } from '@/services/ai/evaluate/keywords';
 
 import { MEMORY_RESUME, type AgentResumeView } from './tools';
 
@@ -195,19 +195,28 @@ const KEYWORD_INTERPRETATION =
   'skills section, which is usually a wording fix rather than a gap.';
 
 /**
- * Classify every job-description keyword candidate against the resume.
+ * Classify every job-description keyword against the resume.
  *
  * `scoreResumeAgainstJd` already reports `missingKeywords`, but it collapses
  * "nowhere in the resume" and "written in a bullet but never listed as a
  * skill" into one bucket. Those call for different advice, so this re-derives
  * the classification against two haystacks: the skills list, and the whole
  * resume body.
+ *
+ * The keywords come from `readJobKeywords`, the same extractor the dashboard's
+ * keyword panel uses, and presence is decided by `hasTerm`, the same whole-term
+ * check. That is deliberate: this function is what a connected assistant sees
+ * through `analyze_resume`, and an assistant that disagrees with the screen
+ * about what a posting asks for is worse than one that says nothing. It used
+ * to call `extractKeywordCandidates`, which recognised about twenty-five
+ * hard-coded technologies and, because its tokens kept their trailing full
+ * stops, also reported the last word of any sentence as a keyword.
  */
 export function classifyKeywords(corpus: ResumeCorpus, jobDescription: string) {
-  const candidates = extractKeywordCandidates(jobDescription, corpus.skills);
+  const keywords = readJobKeywords(jobDescription);
 
-  const skillsHaystack = normalizeToken(corpus.skills.join(' \n '));
-  const bodyHaystack = normalizeToken(
+  const skillsIndex = indexText(corpus.skills.join(' \n '));
+  const bodyIndex = indexText(
     [corpus.headline, corpus.summary, corpus.bodyText].filter(Boolean).join('\n')
   );
 
@@ -215,16 +224,16 @@ export function classifyKeywords(corpus: ResumeCorpus, jobDescription: string) {
   const presentButNotListedAsSkill: string[] = [];
   const absentFromResume: string[] = [];
 
-  for (const candidate of candidates) {
-    const norm = normalizeToken(candidate);
-    if (!norm) continue;
+  for (const keyword of keywords) {
+    const forms = keyword.forms ?? termForms(keyword.label);
+    if (forms.length === 0) continue;
 
-    if (skillsHaystack.includes(norm)) {
-      matchedInSkills.push(candidate);
-    } else if (bodyHaystack.includes(norm)) {
-      presentButNotListedAsSkill.push(candidate);
+    if (hasTerm(skillsIndex, forms)) {
+      matchedInSkills.push(keyword.label);
+    } else if (hasTerm(bodyIndex, forms)) {
+      presentButNotListedAsSkill.push(keyword.label);
     } else {
-      absentFromResume.push(candidate);
+      absentFromResume.push(keyword.label);
     }
   }
 

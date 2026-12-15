@@ -44,7 +44,9 @@ import {
 // `stages` and `models` grew when main's job-fit, resume-glance,
 // resume-skills and resume-edit work merged in: six new MAX_TOKENS keys
 // and the ResumeEditSession model.
-const EXPECTED = { stages: 17, flags: 2, models: 34 } as const;
+// 35 since the agent rate limiter became durable: `AgentRunReservation`, the
+// reservation ledger it writes before any billable run.
+const EXPECTED = { stages: 17, flags: 2, models: 35 } as const;
 
 function feature(overrides: Partial<PlatformFeature>): PlatformFeature {
   return {

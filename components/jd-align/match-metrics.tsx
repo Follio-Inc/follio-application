@@ -67,14 +67,17 @@ export function MatchMetrics({
   const absent = fromJob ? keywords.missingFromResume : keywords.onlyOnResume;
   const total = present.length + absent.length;
   const coverage = total === 0 ? null : Math.round((100 * present.length) / total);
+  // The denominator is what the keyword reader detected, not what the posting
+  // asks for — nothing here knows that number. The sentence says "detected" so
+  // the percentage above it cannot be read as a verdict on the whole posting.
   const sentence =
     total === 0
       ? fromJob
-        ? 'No distinct keywords in the job description.'
-        : 'No distinct keywords on the resume.'
+        ? 'No distinct keywords detected in the job description.'
+        : 'No distinct keywords detected on the resume.'
       : fromJob
-        ? `${present.length} of ${total} job keywords are on the resume.`
-        : `${present.length} of ${total} resume keywords are in the job.`;
+        ? `${present.length} of ${total} detected job keywords are on the resume.`
+        : `${present.length} of ${total} detected resume keywords are in the job.`;
 
   return (
     <section
