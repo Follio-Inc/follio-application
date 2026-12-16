@@ -243,6 +243,10 @@ describe('MCP protocol', () => {
     createResume: async () => ({ resumeId: 'p2', title: 'New' }),
     cloneResume: async () => ({ resumeId: 'p3', title: 'Stripe PM' }),
     importResume: async (_ctx: unknown, input: unknown) => ({ resumeId: 'p4', input }),
+    updateResumeHeader: async () => ({ resumeId: 'p1', message: 'Saved.' }),
+    saveResumeItem: async (_ctx: unknown, input: unknown) => ({ resumeId: 'p1', input }),
+    deleteResumeItem: async () => ({ resumeId: 'p1', message: 'Deleted.' }),
+    setResumeSkills: async () => ({ resumeId: 'p1', message: 'Saved.' }),
     downloadResume: async (_ctx, input) => ({
       downloadUrl: 'https://follio.app/api/export/alex/pdf',
       input,
@@ -298,6 +302,10 @@ describe('MCP protocol', () => {
       'propose_resume_rewrite',
       'list_rewrite_proposals',
       'list_resume_edits',
+      'update_resume_header',
+      'save_resume_item',
+      'delete_resume_item',
+      'set_resume_skills',
     ]);
   });
 

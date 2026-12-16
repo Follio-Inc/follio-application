@@ -18,8 +18,16 @@ export const RESUME_LIST_VIEW_URI = 'ui://follio/resume-list.html';
 /** The `_meta` a tool needs to show a page. The second key is the older spelling some hosts read. */
 // NOTE: toolUIMeta builds a label that gets attached to a tool, indicating that the tool has an MCP App page.
 // in server.ts, the list_resumes tool has a _meta property that calls toolUIMeta, indicating that that tool has an MCP App page.
-export function toolUiMeta(resourceUri: string): Record<string, unknown> {
-  return { ui: { resourceUri }, 'ui/resourceUri': resourceUri };
+// appOnly adds visibility: ['app'], which tells hosts like claude.ai to hide the tool from the
+// model, so only an MCP App page can call it (the Edit forms' Save buttons).
+export function toolUiMeta(resourceUri?: string, appOnly = false): Record<string, unknown> {
+  return {
+    ui: {
+      ...(resourceUri ? { resourceUri } : {}),
+      ...(appOnly ? { visibility: ['app'] } : {}),
+    },
+    ...(resourceUri ? { 'ui/resourceUri': resourceUri } : {}),
+  };
 }
 
 // Built by `npm run build:mcp-apps` (scripts/build-mcp-apps.mjs). next.config.ts ships this folder
@@ -111,6 +119,30 @@ const STYLES = `
             text-align: right; }
   .action p { margin: 0; max-width: 240px; }
   .action p:empty { display: none; }
+  /* Section editing */
+  .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .editable { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+              margin-bottom: 14px; }
+  .editable-body { flex: 1; min-width: 0; }
+  .editable-body p { margin: 2px 0 0; }
+  .edit-link { border: 0; background: none; padding: 2px 0; color: var(--accent); cursor: pointer;
+               font: inherit; font-size: 13px; white-space: nowrap; }
+  .edit-link[hidden] { display: none; }
+  .edit-form { flex: 1; padding: 12px; margin-bottom: 14px; border: 1px solid var(--accent);
+               border-radius: var(--radius); background: var(--card); }
+  .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field.wide { grid-column: 1 / -1; }
+  .check { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+  input[type='text'], input[type='month'], textarea {
+    width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px;
+    background: var(--bg); color: var(--text); font: inherit; }
+  input:disabled { opacity: 0.5; }
+  textarea { resize: vertical; }
+  .edit-form .error { margin: 8px 0 0; }
+  .edit-form .buttons { margin-top: 10px; }
+  .button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .spacer { flex: 1; }
 `;
 
 /**

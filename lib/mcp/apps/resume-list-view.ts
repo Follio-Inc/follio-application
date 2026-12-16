@@ -35,6 +35,9 @@ interface Resume {
   resumeId: string;
   title: string;
   name: string;
+  firstName: string | null;
+  middleName: string | null;
+  lastName: string | null;
   headline: string | null;
   summary: string | null;
   location: string | null;
@@ -62,6 +65,7 @@ interface Resume {
     id: string;
     title: string;
     description: string | null;
+    url: string | null;
     techStack: string[];
     highlights: string[];
   }[];
@@ -318,20 +322,233 @@ function confirmBox(resume: Resume, wrapper: HTMLElement, start: HTMLElement): H
   return box;
 }
 
-/** A section with a heading, or nothing when it has no items. */
-function section(title: string, items: HTMLElement[]): HTMLElement[] {
-  return items.length === 0 ? [] : [el('h2', undefined, title), ...items];
-}
-
 function bulletList(lines: string[]): HTMLElement {
   const list = el('ul');
   for (const line of lines) list.append(el('li', undefined, line));
   return list;
 }
 
-// SCREEN 2: one resume, fetched by calling get_resume through the host.
-async function showResume(resumeId: string, resumes: ResumeItem[]) {
-  showMessage('Loading resume…');
+// ── EDITING ──────────────────────────────────────────────
+//
+// Every section has an Edit button (and roles, schools and projects an Add button). The form
+// replaces that part of the page; Save calls an app-only tool (update_resume_header,
+// save_resume_item, delete_resume_item or set_resume_skills), and the page then reloads the
+// resume with get_resume so it shows what was really saved. The server checks everything again
+// (owner, permission, lengths, dates), so the page only does the easy checks.
+
+/** "2024-03-15" → "2024-03", the value a month box wants. */
+function monthValue(date: string | null): string {
+  return date ? date.slice(0, 7) : '';
+}
+
+/** Splits a text box into lines (bullets) or comma/line separated values (skills, tech). */
+function linesOf(text: string): string[] {
+  return text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function listOf(text: string): string[] {
+  return text
+    .split(/[\n,]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function textBox(value: string | null, placeholder = ''): HTMLInputElement {
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.value = value ?? '';
+  input.placeholder = placeholder;
+  return input;
+}
+
+function monthBox(value: string | null): HTMLInputElement {
+  const input = document.createElement('input');
+  input.type = 'month';
+  input.value = monthValue(value);
+  input.placeholder = 'YYYY-MM';
+  return input;
+}
+
+function textArea(value: string, rows: number, placeholder = ''): HTMLTextAreaElement {
+  const area = document.createElement('textarea');
+  area.value = value;
+  area.rows = rows;
+  area.placeholder = placeholder;
+  return area;
+}
+
+function checkBox(checked: boolean): HTMLInputElement {
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.checked = checked;
+  return input;
+}
+
+/** A label above its box. */
+function field(labelText: string, control: HTMLElement, wide = false): HTMLElement {
+  const wrapper = el('label', wide ? 'field wide' : 'field');
+  wrapper.append(el('span', 'small muted', labelText), control);
+  return wrapper;
+}
+
+/** "Currently here" turns the end date box off, like the builder. */
+function currentToggle(end: HTMLInputElement, isCurrent: boolean, text: string): HTMLElement {
+  const box = checkBox(isCurrent);
+  const sync = () => {
+    end.disabled = box.checked;
+    if (box.checked) end.value = '';
+  };
+  box.addEventListener('change', sync);
+  sync();
+  const wrapper = el('label', 'check');
+  wrapper.append(box, text);
+  return wrapper;
+}
+
+/** Calls one of our tools and returns its parsed result, or throws its error message. */
+async function callTool(
+  name: string,
+  args: Record<string, unknown>
+): Promise<{ message?: string }> {
+  const result = (await app.callServerTool({ name, arguments: args })) as ToolResult;
+  const text = textOf(result);
+  if (result.isError) {
+    // Input errors start with the SDK's long prefix; the part after it is the useful bit.
+    throw new Error(text.replace(/^Input validation error: Invalid arguments for tool \w+: /, ''));
+  }
+  return text ? (JSON.parse(text) as { message?: string }) : {};
+}
+
+interface FormOptions {
+  fields: HTMLElement[];
+  save: () => Promise<{ message?: string }>;
+  /** Shown as a Delete button with its own confirm step. */
+  remove?: { label: string; run: () => Promise<{ message?: string }> };
+  close: () => void;
+  done: (message: string) => Promise<void>;
+}
+
+/** The form box: fields, an error line, and Cancel / Save (and Delete) buttons. */
+function editForm(options: FormOptions): HTMLElement {
+  const form = el('form', 'edit-form');
+  const grid = el('div', 'grid');
+  grid.append(...options.fields);
+  const error = el('p', 'error');
+
+  const cancel = el('button', 'button', 'Cancel');
+  cancel.setAttribute('type', 'button');
+  cancel.addEventListener('click', options.close);
+
+  const save = el('button', 'button primary', 'Save');
+  save.setAttribute('type', 'submit');
+
+  const buttons = el('div', 'buttons');
+
+  /** Turns every button off while a save or delete is running. */
+  function busy(on: boolean) {
+    for (const button of form.querySelectorAll('button')) {
+      if (on) button.setAttribute('disabled', '');
+      else button.removeAttribute('disabled');
+    }
+  }
+
+  async function run(action: () => Promise<{ message?: string }>, button: HTMLElement) {
+    const before = button.textContent;
+    busy(true);
+    button.textContent = 'Saving…';
+    error.textContent = '';
+    try {
+      const result = await action();
+      await options.done(result.message ?? 'Saved.');
+    } catch (failure) {
+      error.textContent = failure instanceof Error ? failure.message : String(failure);
+      button.textContent = before;
+      busy(false);
+    }
+  }
+
+  if (options.remove) {
+    const { label: removeLabel, run: removeRun } = options.remove;
+    const remove = el('button', 'button danger', removeLabel);
+    remove.setAttribute('type', 'button');
+    remove.addEventListener('click', () => {
+      // Second click confirms, so one slip can't delete an entry.
+      if (remove.dataset.confirm !== 'yes') {
+        remove.dataset.confirm = 'yes';
+        remove.textContent = 'Click again to delete';
+        remove.className = 'button danger solid';
+        return;
+      }
+      void run(removeRun, remove);
+    });
+    buttons.append(remove, el('span', 'spacer'));
+  }
+  buttons.append(cancel, save);
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    void run(options.save, save);
+  });
+
+  form.append(grid, error, buttons);
+  // Put the cursor in the first box.
+  setTimeout(() => form.querySelector<HTMLElement>('input, textarea')?.focus(), 0);
+  return form;
+}
+
+/** A part of the page with an Edit button; Edit swaps it for its form until Cancel or Save. */
+function editable(
+  view: HTMLElement[],
+  buildForm: (close: () => void) => HTMLElement,
+  buttonText = 'Edit'
+): HTMLElement {
+  const wrapper = el('div', 'editable');
+  const show = () => {
+    const edit = el('button', 'edit-link', buttonText);
+    edit.setAttribute('type', 'button');
+    edit.addEventListener('click', () => wrapper.replaceChildren(buildForm(show)));
+    const body = el('div', 'editable-body');
+    body.append(...view);
+    wrapper.replaceChildren(body, edit);
+  };
+  show();
+  return wrapper;
+}
+
+/** A section heading with an optional "+ Add" button that opens an empty form below it. */
+function sectionWithAdd(
+  title: string,
+  items: HTMLElement[],
+  buildAddForm?: (close: () => void) => HTMLElement
+): HTMLElement[] {
+  const head = el('div', 'section-head');
+  head.append(el('h2', undefined, title));
+  const slot = el('div');
+  if (buildAddForm) {
+    const add = el('button', 'edit-link', '+ Add');
+    add.setAttribute('type', 'button');
+    const close = () => {
+      slot.replaceChildren();
+      add.removeAttribute('hidden');
+    };
+    add.addEventListener('click', () => {
+      add.setAttribute('hidden', '');
+      slot.replaceChildren(buildAddForm(close));
+    });
+    head.append(add);
+  }
+  const empty =
+    items.length === 0 ? [el('p', 'small muted', `No ${title.toLowerCase()} yet.`)] : [];
+  return [head, ...items, ...empty, slot];
+}
+
+// SCREEN 2: one resume, fetched by calling get_resume through the host. `notice` is shown at the
+// top, e.g. "Saved…" after an edit.
+async function showResume(resumeId: string, resumes: ResumeItem[], notice?: string) {
+  if (!notice) showMessage('Loading resume…');
 
   let resume: Resume;
   try {
@@ -349,57 +566,258 @@ async function showResume(resumeId: string, resumes: ResumeItem[]) {
     return;
   }
 
+  /** After a save: tell the AI what changed, then reload so the page shows what was saved. */
+  const done = async (message: string) => {
+    await tellModel(`The user edited a resume in the Follio app. ${message}`);
+    await showResume(resume.resumeId, resumes, message);
+  };
+  const ref = { resumeId: resume.resumeId };
+
+  // HEADER: name, headline, location.
+  const headerView = [
+    el('h1', undefined, resume.name || resume.title),
+    ...[el('p', 'headline', resume.headline), el('p', 'muted', resume.location)].filter(
+      (node) => node.textContent
+    ),
+  ];
+  const header = editable(headerView, (close) => {
+    const first = textBox(resume.firstName);
+    const middle = textBox(resume.middleName);
+    const last = textBox(resume.lastName);
+    const headline = textBox(resume.headline, 'e.g. Software Engineer');
+    const location = textBox(resume.location, 'e.g. San Francisco, CA');
+    return editForm({
+      fields: [
+        field('First name', first),
+        field('Middle name', middle),
+        field('Last name', last),
+        field('Location', location),
+        field('Headline', headline, true),
+      ],
+      save: () =>
+        callTool('update_resume_header', {
+          ...ref,
+          firstName: first.value,
+          middleName: middle.value,
+          lastName: last.value,
+          headline: headline.value,
+          location: location.value,
+        }),
+      close,
+      done,
+    });
+  });
+
+  // SUMMARY
+  const summaryView = [
+    resume.summary ? el('p', undefined, resume.summary) : el('p', 'small muted', 'No summary yet.'),
+  ];
+  const summary = editable(summaryView, (close) => {
+    const text = textArea(resume.summary ?? '', 5);
+    return editForm({
+      fields: [field('Summary', text, true)],
+      save: () => callTool('update_resume_header', { ...ref, summary: text.value }),
+      close,
+      done,
+    });
+  });
+
+  // EXPERIENCE: one form for both editing (with the entry) and adding (without).
+  const experienceForm = (job: Resume['experiences'][number] | null) => (close: () => void) => {
+    const company = textBox(job?.company ?? '');
+    const role = textBox(job?.role ?? '');
+    const location = textBox(job?.location ?? '');
+    const start = monthBox(job?.startDate ?? null);
+    const end = monthBox(job?.endDate ?? null);
+    const current = currentToggle(end, job?.isCurrent ?? false, 'I work here now');
+    const bullets = textArea((job?.bullets ?? []).join('\n'), 5, 'One bullet per line');
+    const isCurrent = () => (current.querySelector('input') as HTMLInputElement).checked;
+    return editForm({
+      fields: [
+        field('Role', role),
+        field('Company', company),
+        field('Start', start),
+        field('End', end),
+        current,
+        field('Location', location),
+        field('Bullets (one per line)', bullets, true),
+      ],
+      save: () =>
+        callTool('save_resume_item', {
+          ...ref,
+          section: 'experience',
+          ...(job ? { itemId: job.id } : {}),
+          item: {
+            company: company.value,
+            role: role.value,
+            location: location.value,
+            startDate: start.value,
+            endDate: isCurrent() ? '' : end.value,
+            isCurrent: isCurrent(),
+            bullets: linesOf(bullets.value),
+          },
+        }),
+      remove: job
+        ? {
+            label: 'Delete role',
+            run: () =>
+              callTool('delete_resume_item', { ...ref, section: 'experience', itemId: job.id }),
+          }
+        : undefined,
+      close,
+      done,
+    });
+  };
+
+  const experiences = resume.experiences.map((job) =>
+    editable(
+      [
+        el('strong', undefined, `${job.role} · ${job.company}`),
+        el(
+          'p',
+          'small muted',
+          [dateRange(job.startDate, job.endDate, job.isCurrent), job.location]
+            .filter(Boolean)
+            .join(' · ')
+        ),
+        bulletList(job.bullets),
+      ],
+      experienceForm(job)
+    )
+  );
+
+  // EDUCATION
+  const educationForm = (school: Resume['education'][number] | null) => (close: () => void) => {
+    const institution = textBox(school?.institution ?? '');
+    const degree = textBox(school?.degree ?? '', 'e.g. B.S.');
+    const fieldOfStudy = textBox(school?.fieldOfStudy ?? '', 'e.g. Computer Science');
+    const start = monthBox(school?.startDate ?? null);
+    const end = monthBox(school?.endDate ?? null);
+    const current = currentToggle(end, school?.isCurrent ?? false, 'I study here now');
+    const isCurrent = () => (current.querySelector('input') as HTMLInputElement).checked;
+    return editForm({
+      fields: [
+        field('School', institution, true),
+        field('Degree', degree),
+        field('Field of study', fieldOfStudy),
+        field('Start', start),
+        field('End', end),
+        current,
+      ],
+      save: () =>
+        callTool('save_resume_item', {
+          ...ref,
+          section: 'education',
+          ...(school ? { itemId: school.id } : {}),
+          item: {
+            institution: institution.value,
+            degree: degree.value,
+            fieldOfStudy: fieldOfStudy.value,
+            startDate: start.value,
+            endDate: isCurrent() ? '' : end.value,
+            isCurrent: isCurrent(),
+          },
+        }),
+      remove: school
+        ? {
+            label: 'Delete school',
+            run: () =>
+              callTool('delete_resume_item', { ...ref, section: 'education', itemId: school.id }),
+          }
+        : undefined,
+      close,
+      done,
+    });
+  };
+
+  const education = resume.education.map((school) =>
+    editable(
+      [
+        el('strong', undefined, school.institution),
+        el(
+          'p',
+          'small muted',
+          [
+            [school.degree, school.fieldOfStudy].filter(Boolean).join(', '),
+            dateRange(school.startDate, school.endDate, school.isCurrent),
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        ),
+      ],
+      educationForm(school)
+    )
+  );
+
+  // PROJECTS
+  const projectForm = (project: Resume['projects'][number] | null) => (close: () => void) => {
+    const title = textBox(project?.title ?? '');
+    const url = textBox(project?.url ?? '', 'e.g. github.com/you/project');
+    const techStack = textBox((project?.techStack ?? []).join(', '), 'e.g. React, Python');
+    const description = textArea(project?.description ?? '', 3);
+    const highlights = textArea((project?.highlights ?? []).join('\n'), 3, 'One per line');
+    return editForm({
+      fields: [
+        field('Name', title),
+        field('Link', url),
+        field('Technologies (comma separated)', techStack, true),
+        field('Description', description, true),
+        field('Highlights (one per line)', highlights, true),
+      ],
+      save: () =>
+        callTool('save_resume_item', {
+          ...ref,
+          section: 'project',
+          ...(project ? { itemId: project.id } : {}),
+          item: {
+            title: title.value,
+            url: url.value,
+            techStack: listOf(techStack.value),
+            description: description.value,
+            highlights: linesOf(highlights.value),
+          },
+        }),
+      remove: project
+        ? {
+            label: 'Delete project',
+            run: () =>
+              callTool('delete_resume_item', { ...ref, section: 'project', itemId: project.id }),
+          }
+        : undefined,
+      close,
+      done,
+    });
+  };
+
+  const projects = resume.projects.map((project) => {
+    const view: HTMLElement[] = [el('strong', undefined, project.title)];
+    if (project.techStack.length > 0) {
+      view.push(el('p', 'small muted', project.techStack.join(' · ')));
+    }
+    if (project.description) view.push(el('p', undefined, project.description));
+    if (project.highlights.length > 0) view.push(bulletList(project.highlights));
+    return editable(view, projectForm(project));
+  });
+
+  // SKILLS: edited as one list.
+  const chips = el('div', 'chips');
+  for (const skill of resume.skills) chips.append(el('span', 'chip', skill));
+  const skills = editable(
+    [resume.skills.length > 0 ? chips : el('p', 'small muted', 'No skills yet.')],
+    (close) => {
+      const text = textArea(resume.skills.join(', '), 3, 'e.g. Python, React, SQL');
+      return editForm({
+        fields: [field('Skills (comma separated)', text, true)],
+        save: () => callTool('set_resume_skills', { ...ref, skills: listOf(text.value) }),
+        close,
+        done,
+      });
+    }
+  );
+
   const back = el('button', 'link', '← All resumes');
   back.setAttribute('type', 'button');
   back.addEventListener('click', () => showList(resumes));
-
-  const experiences = resume.experiences.map((job) => {
-    const item = el('div', 'entry');
-    item.append(
-      el('strong', undefined, `${job.role} · ${job.company}`),
-      el(
-        'p',
-        'small muted',
-        [dateRange(job.startDate, job.endDate, job.isCurrent), job.location]
-          .filter(Boolean)
-          .join(' · ')
-      ),
-      bulletList(job.bullets)
-    );
-    return item;
-  });
-
-  const education = resume.education.map((school) => {
-    const item = el('div', 'entry');
-    item.append(
-      el('strong', undefined, school.institution),
-      el(
-        'p',
-        'small muted',
-        [
-          [school.degree, school.fieldOfStudy].filter(Boolean).join(', '),
-          dateRange(school.startDate, school.endDate, school.isCurrent),
-        ]
-          .filter(Boolean)
-          .join(' · ')
-      )
-    );
-    return item;
-  });
-
-  const projects = resume.projects.map((project) => {
-    const item = el('div', 'entry');
-    item.append(el('strong', undefined, project.title));
-    if (project.techStack.length > 0) {
-      item.append(el('p', 'small muted', project.techStack.join(' · ')));
-    }
-    if (project.description) item.append(el('p', undefined, project.description));
-    if (project.highlights.length > 0) item.append(bulletList(project.highlights));
-    return item;
-  });
-
-  const skills = el('div', 'chips');
-  for (const skill of resume.skills) skills.append(el('span', 'chip', skill));
 
   const top = el('div', 'detail-top');
   const actions = el('div', 'actions');
@@ -408,16 +826,16 @@ async function showResume(resumeId: string, resumes: ResumeItem[]) {
 
   root.replaceChildren(
     top,
+    ...(notice ? [el('p', 'notice', notice)] : []),
     el('p', 'small muted', resume.title),
-    el('h1', undefined, resume.name || resume.title),
-    ...[el('p', 'headline', resume.headline), el('p', 'muted', resume.location)].filter(
-      (node) => node.textContent
-    ),
-    ...section('Summary', resume.summary ? [el('p', undefined, resume.summary)] : []),
-    ...section('Experience', experiences),
-    ...section('Education', education),
-    ...section('Projects', projects),
-    ...section('Skills', resume.skills.length > 0 ? [skills] : []),
+    header,
+    el('h2', undefined, 'Summary'),
+    summary,
+    ...sectionWithAdd('Experience', experiences, experienceForm(null)),
+    ...sectionWithAdd('Education', education, educationForm(null)),
+    ...sectionWithAdd('Projects', projects, projectForm(null)),
+    el('h2', undefined, 'Skills'),
+    skills,
     deleteButton(resume)
   );
 }

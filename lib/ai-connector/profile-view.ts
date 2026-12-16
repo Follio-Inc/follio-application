@@ -70,6 +70,10 @@ export function toConnectorProfileView(profile: ProfileLike) {
     handle: profile.handle,
     resumeTitle: profile.resumeTitle,
     name: [profile.firstName, profile.middleName, profile.lastName].filter(Boolean).join(' '),
+    // The parts too, for the Follio app's Edit form.
+    firstName: profile.firstName,
+    middleName: profile.middleName ?? null,
+    lastName: profile.lastName,
     headline: profile.headline,
     summary: profile.summary,
     location: profile.location,

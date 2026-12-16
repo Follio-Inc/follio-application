@@ -19,6 +19,14 @@ import {
 } from '@/lib/ai-connector/resume-analysis';
 import { ImportResumeSchema, RESUME_IMPORT_LIMITS } from '@/lib/ai-connector/resume-import';
 import {
+  DeleteResumeItemSchema,
+  MAX_SKILLS,
+  RESUME_SECTIONS,
+  SaveResumeItemSchema,
+  SetResumeSkillsSchema,
+  UpdateResumeHeaderSchema,
+} from '@/lib/ai-connector/section-edits';
+import {
   ResumeEditSelectionSchema,
   SuggestResumeEditsSchema,
 } from '@/lib/ai-connector/resume-edits';
@@ -61,6 +69,8 @@ export interface McpToolDefinition {
   requiredScope: AiConnectorScope;
   /** The ui:// page hosts like claude.ai show with this tool's result (see lib/mcp/apps). */
   ui?: string;
+  /** Hidden from the model by hosts that support MCP Apps: only an app page calls it. */
+  appOnly?: boolean;
 }
 
 function objectSchema(properties: Record<string, JsonSchema>, required: string[] = []): JsonSchema {
@@ -647,6 +657,85 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     requiredScope: 'follio.read',
     readOnly: true,
   }),
+
+  // SECTION EDITING: called by the Follio app's Edit forms when the user clicks Save (see
+  // lib/mcp/apps/resume-list-view.ts). App-only, so claude.ai hides them from the model: the
+  // model edits through drafts and suggested edits, which the user approves.
+  defineTool({
+    name: 'update_resume_header',
+    title: 'Save resume header',
+    description:
+      "Used by the Follio app's Edit form. Saves the name, headline, location or summary of one resume. Only the fields passed change; an empty string clears a field.",
+    inputSchema: withResumeId({
+      firstName: { type: 'string' },
+      middleName: { type: 'string' },
+      lastName: { type: 'string' },
+      headline: { type: 'string' },
+      location: { type: 'string' },
+      summary: { type: 'string' },
+    }),
+    requiredScope: 'follio.apply',
+    readOnly: false,
+    appOnly: true,
+  }),
+  defineTool({
+    name: 'save_resume_item',
+    title: 'Save a resume entry',
+    description:
+      "Used by the Follio app's Edit forms. Adds a role, school or project to one resume (no itemId), or saves changes to one (with its itemId from get_resume). Dates are YYYY-MM.",
+    inputSchema: withResumeId(
+      {
+        section: { type: 'string', enum: [...RESUME_SECTIONS] },
+        itemId: { type: 'string', description: 'The entry to change. Leave out to add one.' },
+        item: {
+          type: 'object',
+          description:
+            'experience: company, role, location, startDate, endDate, isCurrent, bullets. education: institution, degree, fieldOfStudy, startDate, endDate, isCurrent. project: title, description, url, techStack, highlights.',
+        },
+      },
+      ['section', 'item']
+    ),
+    requiredScope: 'follio.apply',
+    readOnly: false,
+    appOnly: true,
+  }),
+  defineTool({
+    name: 'delete_resume_item',
+    title: 'Delete a resume entry',
+    description:
+      "Used by the Follio app's Delete button, after the user confirms. Deletes one role, school or project from one resume.",
+    inputSchema: withResumeId(
+      {
+        section: { type: 'string', enum: [...RESUME_SECTIONS] },
+        itemId: { type: 'string', description: 'The entry to delete, from get_resume.' },
+      },
+      ['section', 'itemId']
+    ),
+    requiredScope: 'follio.apply',
+    readOnly: false,
+    destructive: true,
+    appOnly: true,
+  }),
+  defineTool({
+    name: 'set_resume_skills',
+    title: 'Save resume skills',
+    description:
+      "Used by the Follio app's Edit form. Makes one resume's visible skills match this list: new names are added, missing ones removed. Hidden skills are kept.",
+    inputSchema: withResumeId(
+      {
+        skills: {
+          type: 'array',
+          maxItems: MAX_SKILLS,
+          items: { type: 'string' },
+        },
+      },
+      ['skills']
+    ),
+    requiredScope: 'follio.apply',
+    readOnly: false,
+    destructive: true,
+    appOnly: true,
+  }),
 ];
 
 export const toolInputSchemas = {
@@ -675,6 +764,10 @@ export const toolInputSchemas = {
   apply_resume_edits: ResumeEditSelectionSchema.and(ResumeRefSchema),
   undo_resume_edits: ResumeEditSelectionSchema.and(ResumeRefSchema),
   list_resume_edits: ResumeRefSchema,
+  update_resume_header: UpdateResumeHeaderSchema,
+  save_resume_item: SaveResumeItemSchema,
+  delete_resume_item: DeleteResumeItemSchema,
+  set_resume_skills: SetResumeSkillsSchema,
 } as const;
 
 export type McpToolName = keyof typeof toolInputSchemas;

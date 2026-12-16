@@ -968,7 +968,9 @@ describe('drift report integration', { timeout: 30_000 }, () => {
       // `get_github_readme` are connector tools. `unlisted` holds at 2.
       // 126 since `import_resume` added `__tests__/resume-import.test.ts`, claimed by
       // `ai-connector-mcp` for the same reason.
-      mapped: 126,
+      // 127 since section editing added `__tests__/section-edits.test.ts`, also
+      // claimed by `ai-connector-mcp`.
+      mapped: 127,
       // 2 since Phase 2A: `__tests__/agents/runtime.test.ts` and
       // `__tests__/agents/delegation.test.ts`, both of which test the shared
       // lib/agents runtime that no feature claims. Deliberately unlisted —

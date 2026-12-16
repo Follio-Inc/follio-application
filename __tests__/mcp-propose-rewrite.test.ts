@@ -182,9 +182,9 @@ beforeEach(() => {
 });
 
 describe('the MCP tool catalog', () => {
-  it('now exposes twenty-five tools', () => {
-    expect(MCP_TOOLS).toHaveLength(25);
-    expect(Object.keys(toolInputSchemas)).toHaveLength(25);
+  it('now exposes twenty-nine tools', () => {
+    expect(MCP_TOOLS).toHaveLength(29);
+    expect(Object.keys(toolInputSchemas)).toHaveLength(29);
   });
 
   it('keeps the twenty that already existed', () => {
