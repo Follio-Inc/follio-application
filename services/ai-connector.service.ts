@@ -28,6 +28,18 @@ import {
   writeImportedResume,
 } from '@/lib/ai-connector/resume-import';
 import {
+  type DeleteResumeItemInput,
+  educationData,
+  experienceData,
+  headerUpdateData,
+  planSkillChanges,
+  projectData,
+  type ResumeSection,
+  type SaveResumeItemInput,
+  type SetResumeSkillsInput,
+  type UpdateResumeHeaderInput,
+} from '@/lib/ai-connector/section-edits';
+import {
   applyMessage,
   selectForApply,
   suggestionMessage,
@@ -50,6 +62,7 @@ import { interactiveTransactionOptions } from '@/lib/db-transaction';
 import { Errors } from '@/lib/errors';
 import { logger } from '@/lib/logger';
 import type { McpExecutionContext } from '@/lib/mcp/server';
+import { scheduleResumeRefresh } from '@/lib/resume/schedule-refresh';
 import { hasPlaceholder } from '@/lib/resume-edit/types';
 import {
   createResumeDownloadToken,
@@ -248,6 +261,191 @@ export async function importConnectorResume(userId: string, input: ImportResumeI
     'Imported into a new resume. Tell the user what was added (imported counts) and that it is private and was not switched in the Follio builder. Mention anything from the file you left out. To make changes, use the edit tools with this resumeId. Offer open_in_builder if they want to see it on Follio.',
     { imported: counts }
   );
+}
+
+// ── Section editing (the Follio MCP App's Edit forms) ────
+//
+// These save right away, like the website's builder, because the user clicked Save in the app.
+// The tools are app-only (lib/mcp/tools.ts), so claude.ai doesn't offer them to the model. Each
+// one checks that the resume (and the item) belongs to the user, then refreshes the resume's
+// derived data the same way the website's routes do (scheduleResumeRefresh).
+
+const SECTION_LABELS: Record<ResumeSection, string> = {
+  experience: 'Experience',
+  education: 'Education',
+  project: 'Project',
+};
+
+export async function updateConnectorResumeHeader(userId: string, input: UpdateResumeHeaderInput) {
+  const resume = await requireOwnedResume(userId, input.resumeId);
+  await db.profile.update({ where: { id: resume.resumeId }, data: headerUpdateData(input) });
+  scheduleResumeRefresh(resume.resumeId);
+  return { resumeId: resume.resumeId, message: `Saved changes to “${resume.title}”.` };
+}
+
+/** Adds a role, school or project (no itemId), or saves changes to one (with its itemId). */
+export async function saveConnectorResumeItem(userId: string, input: SaveResumeItemInput) {
+  const resume = await requireOwnedResume(userId, input.resumeId);
+  const profileId = resume.resumeId;
+  const label = SECTION_LABELS[input.section];
+
+  const saved = await db.$transaction(async (tx) => {
+    if (input.section === 'experience') {
+      if (input.itemId) {
+        const existing = await tx.workExperience.findFirst({
+          where: { id: input.itemId, profileId },
+          select: { id: true, bullets: true },
+        });
+        if (!existing) throw Errors.notFound(label);
+        return tx.workExperience.update({
+          where: { id: existing.id },
+          data: experienceData(input.item, existing.bullets),
+          select: { id: true },
+        });
+      }
+      const last = await tx.workExperience.aggregate({
+        where: { profileId },
+        _max: { sortOrder: true },
+      });
+      return tx.workExperience.create({
+        data: {
+          profileId,
+          ...experienceData(input.item),
+          sortOrder: (last._max.sortOrder ?? -1) + 1,
+          source: 'MANUAL',
+        },
+        select: { id: true },
+      });
+    }
+
+    if (input.section === 'education') {
+      if (input.itemId) {
+        const existing = await tx.education.findFirst({
+          where: { id: input.itemId, profileId },
+          select: { id: true },
+        });
+        if (!existing) throw Errors.notFound(label);
+        return tx.education.update({
+          where: { id: existing.id },
+          data: educationData(input.item),
+          select: { id: true },
+        });
+      }
+      const last = await tx.education.aggregate({
+        where: { profileId },
+        _max: { sortOrder: true },
+      });
+      return tx.education.create({
+        data: {
+          profileId,
+          ...educationData(input.item),
+          sortOrder: (last._max.sortOrder ?? -1) + 1,
+          source: 'MANUAL',
+        },
+        select: { id: true },
+      });
+    }
+
+    if (input.itemId) {
+      const existing = await tx.project.findFirst({
+        where: { id: input.itemId, profileId },
+        select: { id: true },
+      });
+      if (!existing) throw Errors.notFound(label);
+      return tx.project.update({
+        where: { id: existing.id },
+        data: projectData(input.item),
+        select: { id: true },
+      });
+    }
+    const last = await tx.project.aggregate({ where: { profileId }, _max: { sortOrder: true } });
+    return tx.project.create({
+      data: {
+        profileId,
+        ...projectData(input.item),
+        sortOrder: (last._max.sortOrder ?? -1) + 1,
+        source: 'MANUAL',
+      },
+      select: { id: true },
+    });
+  }, interactiveTransactionOptions);
+
+  scheduleResumeRefresh(profileId);
+  return {
+    resumeId: profileId,
+    section: input.section,
+    itemId: saved.id,
+    created: !input.itemId,
+    message: input.itemId
+      ? `Saved the ${label.toLowerCase()} entry on “${resume.title}”.`
+      : `Added ${input.section === 'education' ? 'an' : 'a'} ${label.toLowerCase()} entry to “${resume.title}”.`,
+  };
+}
+
+export async function deleteConnectorResumeItem(userId: string, input: DeleteResumeItemInput) {
+  const resume = await requireOwnedResume(userId, input.resumeId);
+  const where = { id: input.itemId, profileId: resume.resumeId };
+  const label = SECTION_LABELS[input.section];
+
+  // deleteMany with the resume in the filter, so an item on another resume can't be deleted.
+  const { count } =
+    input.section === 'experience'
+      ? await db.workExperience.deleteMany({ where })
+      : input.section === 'education'
+        ? await db.education.deleteMany({ where })
+        : await db.project.deleteMany({ where });
+  if (count === 0) throw Errors.notFound(label);
+
+  scheduleResumeRefresh(resume.resumeId);
+  return {
+    resumeId: resume.resumeId,
+    section: input.section,
+    itemId: input.itemId,
+    message: `Deleted the ${label.toLowerCase()} entry from “${resume.title}”.`,
+  };
+}
+
+/** Makes the resume's visible skills match the list the user saved in the app. */
+export async function setConnectorResumeSkills(userId: string, input: SetResumeSkillsInput) {
+  const resume = await requireOwnedResume(userId, input.resumeId);
+  const profileId = resume.resumeId;
+
+  const plan = await db.$transaction(async (tx) => {
+    const existing = await tx.skill.findMany({
+      where: { profileId },
+      select: { id: true, name: true, isVisible: true, sortOrder: true },
+    });
+    const changes = planSkillChanges(existing, input.skills);
+    if (changes.remove.length > 0) {
+      await tx.skill.deleteMany({ where: { profileId, id: { in: changes.remove } } });
+    }
+    if (changes.show.length > 0) {
+      await tx.skill.updateMany({
+        where: { profileId, id: { in: changes.show } },
+        data: { isVisible: true },
+      });
+    }
+    if (changes.add.length > 0) {
+      const start = Math.max(-1, ...existing.map((skill) => skill.sortOrder)) + 1;
+      await tx.skill.createMany({
+        data: changes.add.map((name, index) => ({
+          profileId,
+          name,
+          sortOrder: start + index,
+          source: 'MANUAL' as const,
+        })),
+      });
+    }
+    return changes;
+  }, interactiveTransactionOptions);
+
+  scheduleResumeRefresh(profileId);
+  return {
+    resumeId: profileId,
+    added: plan.add.length + plan.show.length,
+    removed: plan.remove.length,
+    message: `Saved the skills on “${resume.title}”.`,
+  };
 }
 
 /**
@@ -865,6 +1063,14 @@ export const aiConnectorHandlers = {
     ),
   importResume: (ctx: { userId: string }, input: unknown) =>
     importConnectorResume(ctx.userId, input as ImportResumeInput),
+  updateResumeHeader: (ctx: { userId: string }, input: unknown) =>
+    updateConnectorResumeHeader(ctx.userId, input as UpdateResumeHeaderInput),
+  saveResumeItem: (ctx: { userId: string }, input: unknown) =>
+    saveConnectorResumeItem(ctx.userId, input as SaveResumeItemInput),
+  deleteResumeItem: (ctx: { userId: string }, input: unknown) =>
+    deleteConnectorResumeItem(ctx.userId, input as DeleteResumeItemInput),
+  setResumeSkills: (ctx: { userId: string }, input: unknown) =>
+    setConnectorResumeSkills(ctx.userId, input as SetResumeSkillsInput),
   downloadResume: (ctx: { userId: string }, input: unknown) =>
     downloadConnectorResume(ctx.userId, input as DownloadResumeInput),
   openInBuilder: (ctx: { userId: string }, input: unknown) =>

@@ -797,6 +797,8 @@ export const COVERAGE_MAP: PlatformFeature[] = [
       '__tests__/github-repos.test.ts',
       // The `import_resume` tool: its input checks and the writes into the new resume.
       '__tests__/resume-import.test.ts',
+      // The app-only section editing tools behind the Follio app's Edit forms.
+      '__tests__/section-edits.test.ts',
       '__tests__/oauth-redirect.test.ts',
       '__tests__/resume-evaluate.test.ts',
       '__tests__/resume-target.test.ts',

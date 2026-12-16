@@ -24,6 +24,10 @@ const handlers: McpToolHandlers = {
   createResume: async () => ({ resumeId: 'p2' }),
   cloneResume: async () => ({ resumeId: 'p3' }),
   importResume: async () => ({ resumeId: 'p4' }),
+  updateResumeHeader: async () => ({}),
+  saveResumeItem: async () => ({}),
+  deleteResumeItem: async () => ({}),
+  setResumeSkills: async () => ({}),
   downloadResume: async () => ({ downloadUrl: 'https://follio.app/api/export/alex/pdf' }),
   openInBuilder: async () => ({ builderUrl: 'https://follio.app/builder' }),
   renameResume: async () => ({ title: 'New' }),
@@ -135,6 +139,23 @@ describe('MCP Apps', () => {
       ui: { resourceUri: RESUME_LIST_VIEW_URI },
       'ui/resourceUri': RESUME_LIST_VIEW_URI,
     });
+  });
+
+  it('hides the section editing tools from the model, and only those', async () => {
+    const reply = await send({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, { headers: legacy });
+    const tools = reply.body?.result.tools as Array<{
+      name: string;
+      _meta?: { ui?: { visibility?: string[] } };
+    }>;
+    const appOnly = tools.filter((tool) => tool._meta?.ui?.visibility?.join() === 'app');
+    expect(appOnly.map((tool) => tool.name)).toEqual([
+      'update_resume_header',
+      'save_resume_item',
+      'delete_resume_item',
+      'set_resume_skills',
+    ]);
+    // An app-only tool has no page of its own.
+    expect(appOnly[0]._meta).toEqual({ ui: { visibility: ['app'] } });
   });
 
   it('lists the page as an MCP App resource', async () => {

@@ -80,17 +80,17 @@ const ExperienceSchema = z.object({
     .refine(isValidDate, { message: `Not a valid date. ${DATE_HINT}` }),
   endDate: optionalDate,
   isCurrent: z.boolean().optional(),
-  bullets: z.array(text(1000)).max(RESUME_IMPORT_LIMITS.bullets).optional(),
+  bullets: z.array(text(500)).max(RESUME_IMPORT_LIMITS.bullets).optional(),
 });
 
 const EducationSchema = z.object({
-  institution: text(150).min(1),
-  degree: optionalText(150),
-  fieldOfStudy: optionalText(150),
+  institution: text(100).min(1),
+  degree: optionalText(100),
+  fieldOfStudy: optionalText(100),
   location: optionalText(100),
   startDate: optionalDate,
   endDate: optionalDate,
-  gpa: optionalText(20),
+  gpa: optionalText(10),
 });
 
 const ProjectSchema = z.object({

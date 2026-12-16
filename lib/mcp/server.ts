@@ -50,6 +50,10 @@ export interface McpToolHandlers {
   createResume: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
   cloneResume: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
   importResume: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
+  updateResumeHeader: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
+  saveResumeItem: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
+  deleteResumeItem: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
+  setResumeSkills: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
   downloadResume: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
   openInBuilder: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
   renameResume: (ctx: McpAuthContext, input: unknown) => Promise<unknown>;
@@ -96,6 +100,10 @@ const TOOL_CALLS: Record<
   create_resume: (handlers, ctx, args) => handlers.createResume(ctx, args),
   clone_resume: (handlers, ctx, args) => handlers.cloneResume(ctx, args),
   import_resume: (handlers, ctx, args) => handlers.importResume(ctx, args),
+  update_resume_header: (handlers, ctx, args) => handlers.updateResumeHeader(ctx, args),
+  save_resume_item: (handlers, ctx, args) => handlers.saveResumeItem(ctx, args),
+  delete_resume_item: (handlers, ctx, args) => handlers.deleteResumeItem(ctx, args),
+  set_resume_skills: (handlers, ctx, args) => handlers.setResumeSkills(ctx, args),
   download_resume: (handlers, ctx, args) => handlers.downloadResume(ctx, args),
   open_in_builder: (handlers, ctx, args) => handlers.openInBuilder(ctx, args),
   rename_resume: (handlers, ctx, args) => handlers.renameResume(ctx, args),
@@ -165,7 +173,8 @@ export function createFollioMcpServer(ctx: McpAuthContext, handlers: McpToolHand
         inputSchema: toolInput(toolInputSchemas[name], tool.inputSchema),
         annotations: tool.annotations,
         // NOTE: Tools with a page (an MCP App) point to it here; see lib/mcp/apps/pages.ts.
-        ...(tool.ui ? { _meta: toolUiMeta(tool.ui) } : {}), // toolUIMeta is located in lib/mcp/apps/pages.ts:19
+        // App-only tools (appOnly in tools.ts) are hidden from the model; only the app's buttons call them.
+        ...(tool.ui || tool.appOnly ? { _meta: toolUiMeta(tool.ui, tool.appOnly) } : {}), // toolUIMeta is located in lib/mcp/apps/pages.ts:19
       },
       // The SDK has already checked the input against the schema, and passes
       // the per-request context as the second argument — that is where the
