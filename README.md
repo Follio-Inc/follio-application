@@ -6,7 +6,7 @@
 
 **Your Follio. One link.**
 
-[Demo](https://follio.app) · [Architecture](#architecture) · [Contributing](CONTRIBUTING.md)
+[Demo](https://follio.app) · [MCP](#mcp-integration) · [Resume agents](#multi-agent-resume-system) · [Developer Platform](#developer-platform) · [Architecture](#architecture) · [Contributing](CONTRIBUTING.md)
 
 </div>
 
@@ -31,6 +31,155 @@ Capture (once)  →  Curate (review what AI made)  →  Share (one Follio)
 ```
 
 Every feature serves this loop. If something doesn't, it shouldn't exist.
+
+---
+
+## How Follio uses AI
+
+<img src="docs/images/multi-agent-mcp-diagram.png" alt="Resume agents and MCP, at a glance" width="760">
+
+_Conceptual diagram, not a screenshot._
+
+Two entry points over one engine: the in-app **AI Resume Assistant**, and an **MCP
+server** that lets an assistant such as Claude work on the same resumes from outside
+Follio.
+
+---
+
+## MCP integration
+
+Follio exposes a Model Context Protocol server at **`/api/mcp`**
+([`app/api/mcp/route.ts`](app/api/mcp/route.ts)), built on the official
+`@modelcontextprotocol/server` SDK. It speaks the 2026-07-28 revision as well as the
+earlier handshake revisions.
+
+**Connecting Claude.** The server advertises itself at
+`/.well-known/oauth-authorization-server` and
+`/.well-known/oauth-protected-resource/api/mcp`. A host registers itself dynamically,
+the user approves the request on Follio's own consent screen at `/oauth/authorize`,
+and the host exchanges the code for a token. Granted connections are listed, labelled
+and revocable under **Settings → AI Assistants**.
+
+**Scopes.** `follio.read` (list, read, download, analyse), `follio.draft` (propose
+drafts, rewrites and line edits) and `follio.apply` (write to the resume, rename,
+delete). Every tool declares the scope it needs, and a request naming no scope Follio
+recognises is granted read only.
+
+**Tools.** Resume listing and reading, creating and cloning, line-level edits with
+undo, draft proposals, and the analysis and rewrite workflows below. The current set
+is [`lib/mcp/tools.ts`](lib/mcp/tools.ts) — it grows, so treat that file as the list
+rather than any count written down elsewhere.
+
+**MCP Apps.** A tool with a richer representation carries a `_meta.ui.resourceUri`
+pointing at an interactive page the host renders in a sandboxed iframe — `list_resumes`
+serves `ui://follio/resume-list.html`. Pages are bundled by `npm run build:mcp-apps`,
+which `npm run dev` and `npm run build` run for you.
+
+---
+
+## Multi-agent resume system
+
+<img src="docs/images/resume-assistant-modes.png" alt="AI Resume Assistant modes" width="700">
+
+Four read-only analyses and a rewrite flow, available in the resume builder and over
+MCP. Set `FOLLIO_MULTI_AGENT_ENABLED="true"` to route both through the orchestrator
+instead of the older single-agent path.
+
+**Orchestration.** [`orchestrator.agent.ts`](services/agents/resume/orchestrator.agent.ts)
+owns no analysis of its own — each of its tools is a whole agent, with its own
+instructions, tool loop, output schema and budget:
+
+| Agent                 | Responsibility                                            |
+| --------------------- | --------------------------------------------------------- |
+| `resume-evaluation`   | Structure, writing quality and quantification findings    |
+| `resume-jd-match`     | Scores the resume against a pasted posting                |
+| `resume-rewrite`      | Writes bullet-level revision proposals                    |
+| `resume-verification` | Checks each proposal against the resume, can send it back |
+
+It decides which specialists to run and whether a rewrite needs another round. It does
+**not** decide what the numbers are: every figure and proposal in the report is copied
+off a shared blackboard written by the specialist that produced it, and the revision
+loop is bounded in code rather than by the prompt.
+
+**Analysis modes.** `general`, `jd` (job description) and `role`, plus a `keywords`
+focus that runs as a job-description analysis with a keyword-only report.
+
+<img src="docs/images/resume-analysis-results.png" alt="Resume analysis results" width="440">
+
+**Keyword matching.** [`keywords.ts`](services/ai/evaluate/keywords.ts) extracts what a
+posting actually asks for — multi-word phrases, acronyms and degrees, camelCase
+identifiers, a curated technology lexicon and named products — then reports which are
+present on the resume and which are missing. Job-title words such as _Senior_ or
+_Engineer_ are excluded so they cannot surface as missing skills. Target-role analysis
+compares against the profiles in [`lib/role-profiles/`](lib/role-profiles/).
+
+**Verified rewriting.** No agent writes to a resume. The rewrite agent proposes, the
+verification agent checks each proposal against the source text, and you review the
+batch one suggestion at a time. Approving records your decision; the resume changes
+only when you press Apply.
+
+<img src="docs/images/resume-rewrite-review.png" alt="Reviewing a verified rewrite proposal" width="460">
+
+**Cost control.** Runs are metered per user by a durable reservation table under a
+Postgres advisory lock ([`lib/agent-rate-limit/`](lib/agent-rate-limit/)) — five units
+per ten minutes, shared between the web app and MCP, where a single-agent run costs 1,
+a multi-agent analysis 2 and a verified rewrite 3.
+
+---
+
+## Developer Platform
+
+A role-gated internal console at `/admin/platform` — **Overview**, **Labs**, **Tests**,
+**Drift** — for whether Follio is healthy, what is covered by tests, and where the
+coverage map and the repository have drifted apart.
+
+**Coverage map.** [`coverage-map/map.ts`](_admin-panel/platform/coverage-map/map.ts) is
+the hand-maintained source of truth: each feature declares its `codeLocations`,
+`unitTests`, Live QA `pathways`, feature `flag`, `aiStages` and `prismaModels`. Nothing
+here infers ownership from filenames.
+
+**Source scanning and dependency mapping.** `npm run platform:scan` walks the
+repository and checks it against the map — the route and API surface, the TypeScript
+import graph and the reachability classes computed over it, test files, Prisma models,
+feature flags and AI stages. `npm run platform:watch` runs it continuously.
+
+**Test inventory and execution.** The Tests tab lists every test file and Live QA
+pathway, grouped by the feature the map says it covers — an inventory, not results.
+One category at a time can be run from there through Vitest's JSON reporter, with
+per-test outcomes and timings.
+
+<img src="docs/images/developer-platform-tests.png" alt="Developer Platform test inventory and a category run" width="700">
+
+---
+
+## Drift Intelligence
+
+Three distinct things, kept separate on purpose.
+
+**Drift detection** is the scan's own verdict on where the coverage map and the
+repository disagree. Findings are grouped by how seriously to read them, and each group
+records whether it is a term in the scan's pass/fail result:
+
+| Severity        | Meaning                                                       |
+| --------------- | ------------------------------------------------------------- |
+| `contradiction` | Map and repository disagree — these fail the scan             |
+| `inconsistency` | The map or catalog points at something that is not there      |
+| `gap`           | Something real that nothing claims — recorded, never a defect |
+
+**Change analysis** is a separate read-only view over the latest commit, a branch
+comparison or your uncommitted work. It resolves each changed path to the feature that
+owns it, that feature's declared unit tests and its Live QA pathways; a changed file
+the map does not claim is reported as **unmapped** rather than guessed at. It fetches
+nothing, checks out nothing and recommends nothing.
+
+<img src="docs/images/drift-change-intelligence.png" alt="Change and test intelligence panels" width="760">
+
+**Review-only proposals.** For actionable drift findings the Platform drafts a
+coverage-map edit, or a test file with its suggested path and the placeholders it
+deliberately leaves for a person to fill in. Nothing is applied — a proposal describes
+an edit a human makes by hand. Files the scan proves nothing reaches can be
+quarantined; deleting one needs a second request with the original path typed back,
+and both steps leave an audit record.
 
 ---
 
@@ -61,9 +210,17 @@ follio-app/
 │   ├── landing-page.tsx              # Marketing landing
 │   └── ui/                           # shadcn/ui primitives
 ├── services/                         # Business logic (one file per domain)
-├── lib/                              # Utilities, db client, validations, errors
+│   ├── agents/                       # Resume, portfolio and parsing agents
+│   └── ai/                           # Evaluation, keyword extraction
+├── lib/
+│   ├── mcp/                          # MCP server, tools, MCP Apps pages
+│   ├── ai-connector/                 # OAuth scopes, connector constants
+│   ├── agent-rate-limit/             # Durable per-user run quota
+│   └── ...                           # Utilities, db client, validations, errors
+├── _admin-panel/platform/            # Developer Platform: scan, tests, drift
 ├── prisma/                           # Schema + migrations
 ├── types/                            # TypeScript types
+├── docs/                             # Architecture and setup notes
 └── __tests__/                        # Vitest tests
 ```
 
@@ -123,7 +280,15 @@ NEXT_PUBLIC_SUBDOMAIN_ENABLED="false"
 GITHUB_CLIENT_ID=""
 GITHUB_CLIENT_SECRET=""
 OPENAI_API_KEY=""
+
+# Resume analysis engine
+# Routes resume analysis and rewrites through the multi-agent orchestrator
+# instead of the single-agent path. Unset means false. Server-only on purpose.
+FOLLIO_MULTI_AGENT_ENABLED="true"
 ```
+
+See [`.env.example`](.env.example) for the full list and the reasoning behind each
+value.
 
 ---
 
@@ -131,17 +296,19 @@ OPENAI_API_KEY=""
 
 ### Tech stack
 
-| Layer      | Choice                        |
-| ---------- | ----------------------------- |
-| Framework  | Next.js 15 (App Router, RSC)  |
-| Language   | TypeScript (strict)           |
-| Styling    | Tailwind CSS + shadcn/ui      |
-| Database   | PostgreSQL via Prisma         |
-| Auth       | Clerk                         |
-| AI         | OpenAI (GPT-4o + GPT-4o-mini) |
-| Animations | Framer Motion                 |
-| Validation | Zod                           |
-| Tests      | Vitest                        |
+| Layer      | Choice                         |
+| ---------- | ------------------------------ |
+| Framework  | Next.js 15 (App Router, RSC)   |
+| Language   | TypeScript (strict)            |
+| Styling    | Tailwind CSS + shadcn/ui       |
+| Database   | PostgreSQL via Prisma          |
+| Auth       | Clerk                          |
+| AI         | OpenAI (GPT-4o + GPT-4o-mini)  |
+| Agents     | In-repo runtime (`lib/agents`) |
+| Connectors | MCP over OAuth 2.1             |
+| Animations | Framer Motion                  |
+| Validation | Zod                            |
+| Tests      | Vitest                         |
 
 ### Data model
 
@@ -226,6 +393,10 @@ For the full set, see [`.github/copilot-instructions.md`](.github/copilot-instru
 npm run test              # Vitest watch mode
 npm run test:run          # one-shot
 npm run test:coverage     # coverage report
+npm run validate          # typecheck + lint + tests
+
+npm run platform:scan     # coverage map vs. repository drift scan
+npm run live-qa           # Playwright pathways (needs `live-qa:install` once)
 ```
 
 Tests live in `__tests__/` and cover services, parsers, and pure utilities. UI components are not unit-tested by default — they're exercised through end-to-end flows.
